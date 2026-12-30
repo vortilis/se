@@ -1,0 +1,306 @@
+syntax = "proto3";
+
+package scout.v1;
+
+import "google/protobuf/timestamp.proto";
+import "scout/v1/common.proto";
+
+option go_package = "vortilis.com/vorpilot/internal/enterprise/gen/go/scout/v1;sescoutv1";
+
+// KubeAccessService is kubectl access through the hub: personal
+// tokens a user puts in a kubeconfig to reach agent and direct clusters
+// through the hub's kubectl endpoint with the same RBAC as in the UI (Scout
+// impersonates the user with the group snapshot of their last sign-in).
+//
+// A token is opaque (vpt_…); the hub stores only its hash and shows the secret
+// once, in IssueKubeToken's answer. The user's groups are a snapshot renewed
+// by the UI (GetSession) and by RenewKubeLease; it is valid for the lease
+// (24 h by default), so a user removed from the identity provider loses
+// kubectl access when the lease ends. Tokens expire when the user has used
+// neither VorPilot nor kubectl for the idle period (30 days by default), and
+// at the absolute lifetime when an admin sets one.
+//
+// kubectl holds a seat like the UI: while it is used, and for the session
+// window after a token is issued or a lease renewed by the user. When more
+// people would hold seats than are allowed, issue, approve and renew answer
+// ResourceExhausted ("no available seats …") and extend FailedPrecondition with
+// the same words, and nothing renews a lease; the lease already given goes on
+// to its end. A blocked user gets PermissionDenied.
+// On a hub without a license a lease is at most lease_cap_hours long.
+//
+// With UserGroups enabled, an object the admin's reconciler writes
+// for a user gives the user's groups instead of the sign-in's (issue, renew,
+// kubeconfig clusters) and may turn kubectl off for the user: issue and renew
+// then answer FailedPrecondition.
+//
+// Which clusters a user reaches is visibility AND the kubectl policy: a mode
+// per provider (default admin-only) and per-cluster overrides; "off" refuses
+// everyone, admins included. Direct clusters are supported only with static
+// credentials (token or client certificate), never with an exec plugin.
+//
+// Hosted by one main Scout replica on VorPilot Server with kubectl
+// access enabled. Elsewhere (Desktop, Server CE, kubectl access off) every
+// method answers FailedPrecondition. Admin methods require an OIDC admin.
+service KubeAccessService {
+  // Issues a token for the caller. The caller's ID token must be fresh
+  // (re-sign-in otherwise: FailedPrecondition with a reason). The grant is
+  // renewed with the caller's groups, so the token works at once.
+  // ResourceExhausted: the per-user token limit is reached, or no seat.
+  rpc IssueKubeToken(IssueKubeTokenRequest) returns (IssueKubeTokenResponse);
+  // The clusters the caller may reach with kubectl — the contexts of the
+  // kubeconfig — whatever their health, and the visible ones kubectl cannot
+  // serve (unsupported credentials) with the reason.
+  rpc ListKubeconfigClusters(ListKubeconfigClustersRequest) returns (ListKubeconfigClustersResponse);
+  // The caller's tokens and lease.
+  rpc ListMyKubeTokens(ListMyKubeTokensRequest) returns (ListMyKubeTokensResponse);
+  // Revokes one of the caller's tokens (NotFound for any other).
+  rpc RevokeMyKubeToken(RevokeMyKubeTokenRequest) returns (RevokeMyKubeTokenResponse);
+  // Renews the caller's lease with the groups of a fresh ID token.
+  rpc RenewKubeLease(RenewKubeLeaseRequest) returns (RenewKubeLeaseResponse);
+  // Issues a token whose secret the one-command setup generated on the user's
+  // machine and never sends: only its id and the hex SHA-256 of the secret,
+  // approved by the signed-in user in the browser. Same checks as
+  // IssueKubeToken (fresh ID token, the per-user limit); AlreadyExists when
+  // the id is taken (the request was approved already), InvalidArgument for a
+  // malformed id or hash.
+  rpc ApproveKubeToken(ApproveKubeTokenRequest) returns (ApproveKubeTokenResponse);
+
+  // Admin: every token, with its user.
+  rpc ListKubeTokens(ListKubeTokensRequest) returns (ListKubeTokensResponse);
+  // Admin: revokes every token of a user.
+  rpc RevokeUserKubeTokens(RevokeUserKubeTokensRequest) returns (RevokeUserKubeTokensResponse);
+  // Admin: ends the lease of one user, or of everyone; kubectl then asks to
+  // renew (a user with the UI open renews within a minute).
+  rpc ResetKubeLeases(ResetKubeLeasesRequest) returns (ResetKubeLeasesResponse);
+  // Admin: gives one user's lease the policy's full length from now, with the
+  // group snapshot it already has — the admin vouches for those groups, no
+  // sign-in of the user takes part. NotFound when the user has no tokens.
+  rpc ExtendKubeLease(ExtendKubeLeaseRequest) returns (ExtendKubeLeaseResponse);
+  // Admin: the kubectl policy — defaults, the rule of every catalog member,
+  // lease and expiry settings — and its revision.
+  rpc GetKubectlPolicy(GetKubectlPolicyRequest) returns (GetKubectlPolicyResponse);
+  // Admin: replaces the kubectl policy with compare-and-swap on the revision
+  // (Aborted when it moved, including a visibility edit in between).
+  rpc SetKubectlPolicy(SetKubectlPolicyRequest) returns (SetKubectlPolicyResponse);
+}
+
+// KubectlMode is who may use kubectl on a cluster; the cluster must also be
+// visible to them.
+enum KubectlMode {
+  // Never valid in a request.
+  KUBECTL_MODE_UNSPECIFIED = 0;
+  // Nobody, admins included.
+  KUBECTL_MODE_OFF = 1;
+  // Admins only.
+  KUBECTL_MODE_ADMIN_ONLY = 2;
+  // Admins and sessions sharing at least one group with the rule.
+  KUBECTL_MODE_GROUPS = 3;
+  // Everyone who sees the cluster.
+  KUBECTL_MODE_ALL_AUTHENTICATED = 4;
+}
+
+// KubectlRule is a mode and, for GROUPS only, 1 to 64 group names.
+message KubectlRule {
+  KubectlMode mode = 1;
+  repeated string groups = 2;
+}
+
+message KubeToken {
+  string id = 1;
+  // Set in admin listings only.
+  string user = 2;
+  string label = 3;
+  google.protobuf.Timestamp created_at = 4;
+  // The absolute expiry; unset when the token has none.
+  google.protobuf.Timestamp expires_at = 5;
+  // Unset until first use; recorded at most once an hour.
+  google.protobuf.Timestamp last_used_at = 6;
+  string last_used_ip = 7;
+  string last_used_user_agent = 8;
+  // Admin listings only: the end of the user's live lease (the same on every
+  // token of the user); unset when the user has none.
+  google.protobuf.Timestamp lease_expires_at = 9;
+  // Admin listings only: the user's groups come from a UserGroups
+  // object written by the admin's reconciler, not from sign-ins.
+  bool groups_from_object = 10;
+  // Admin listings only: the user's UserGroups object turned kubectl
+  // off; every token of the user is refused until the object says otherwise.
+  bool kubectl_disabled = 11;
+}
+
+message IssueKubeTokenRequest {
+  // A name for the user's own list ("laptop"); at most 64 characters.
+  string label = 1;
+}
+
+message IssueKubeTokenResponse {
+  // The secret, shown once. Never retrievable again.
+  string token = 1;
+  KubeToken info = 2;
+}
+
+message ApproveKubeTokenRequest {
+  // 20 lowercase hex digits.
+  string id = 1;
+  // Hex SHA-256 of the secret part of the token.
+  string secret_hash = 2;
+  // At most 64 characters, e.g. "setup on <machine>".
+  string label = 3;
+}
+
+message ApproveKubeTokenResponse {
+  KubeToken info = 1;
+}
+
+message KubeconfigCluster {
+  string cluster_id = 1;
+  // The URL path segment of the cluster: /kube/<cid>/.
+  string cid = 2;
+  string display_name = 3;
+  ClusterProvider provider = 4;
+}
+
+message UnsupportedKubeconfigCluster {
+  string cluster_id = 1;
+  string display_name = 2;
+  string reason = 3;
+}
+
+message ListKubeconfigClustersRequest {}
+
+message ListKubeconfigClustersResponse {
+  repeated KubeconfigCluster clusters = 1;
+  repeated UnsupportedKubeconfigCluster unsupported = 2;
+  // PEM CA bundle of the hub's edge certificate when it is not publicly
+  // trusted (Helm value); empty otherwise.
+  string ca_bundle = 3;
+  // Starts the names of the kubeconfig's contexts, clusters and user (policy,
+  // "vp-" by default); empty means no prefix.
+  string context_prefix = 4;
+}
+
+message ListMyKubeTokensRequest {}
+
+message ListMyKubeTokensResponse {
+  repeated KubeToken tokens = 1;
+  // The end of the caller's lease; unset when there is no live lease.
+  google.protobuf.Timestamp lease_expires_at = 2;
+}
+
+message RevokeMyKubeTokenRequest {
+  string id = 1;
+}
+
+message RevokeMyKubeTokenResponse {}
+
+message RenewKubeLeaseRequest {}
+
+message RenewKubeLeaseResponse {
+  google.protobuf.Timestamp lease_expires_at = 1;
+}
+
+message ListKubeTokensRequest {}
+
+message ListKubeTokensResponse {
+  repeated KubeToken tokens = 1;
+}
+
+message RevokeUserKubeTokensRequest {
+  string user = 1;
+}
+
+message RevokeUserKubeTokensResponse {
+  int32 revoked = 1;
+}
+
+message ResetKubeLeasesRequest {
+  // The user whose lease ends; exclusive with all.
+  string user = 1;
+  // Ends everyone's lease.
+  bool all = 2;
+}
+
+message ResetKubeLeasesResponse {}
+
+message ExtendKubeLeaseRequest {
+  string user = 1;
+}
+
+message ExtendKubeLeaseResponse {
+  google.protobuf.Timestamp lease_expires_at = 1;
+}
+
+message KubectlClusterRow {
+  string cluster_id = 1;
+  string display_name = 2;
+  ClusterProvider provider = 3;
+  // The rule that applies now.
+  KubectlRule rule = 4;
+  // The rule is the cluster's own override (else the provider default).
+  bool explicit = 5;
+  // A direct cluster kubectl cannot serve (exec plugin, auth-provider, basic
+  // auth); the reason says which.
+  bool unsupported = 6;
+  string unsupported_reason = 7;
+}
+
+message KubectlPolicy {
+  KubectlRule direct_default = 1;
+  KubectlRule agent_default = 2;
+  // Per-cluster overrides, keyed by cluster id; the provider is taken from
+  // the catalog.
+  map<string, KubectlRule> overrides = 3;
+  // 1 .. 720.
+  int32 lease_hours = 4;
+  // 0 (off) .. 365.
+  int32 idle_days = 5;
+  // 0 (off) .. 3650. Enabling or tightening applies to every token.
+  int32 max_lifetime_days = 6;
+  // Starts the names of kubeconfig entries: at most 16 of a-z, 0-9, '.', '_',
+  // '-'; empty means no prefix. Always sent whole: SetKubectlPolicy replaces
+  // the policy, so an omitted prefix is stored as none.
+  string context_prefix = 7;
+  // How a lease is renewed for a user without an entry in
+  // lease_renewal_users; UNSPECIFIED is stored as SIGN_IN. Sent whole, like
+  // the prefix.
+  LeaseRenewalMode lease_renewal_default = 8;
+  // Per-user modes, keyed by the user name (compared without case; stored
+  // trimmed and in lower case); at most 10000. An entry stays when the
+  // user's tokens go.
+  map<string, LeaseRenewalMode> lease_renewal_users = 9;
+}
+
+// LeaseRenewalMode is how a user's lease is renewed.
+enum LeaseRenewalMode {
+  // Not valid in a per-user entry; as the default, SIGN_IN.
+  LEASE_RENEWAL_MODE_UNSPECIFIED = 0;
+  // Only a sign-in renews it, with the groups of a fresh ID token.
+  LEASE_RENEWAL_MODE_SIGN_IN = 1;
+  // An admitted kubectl request also renews a live lease for another
+  // lease_hours, with the groups it has (trust within the company). An ended
+  // or reset lease still needs a sign-in.
+  LEASE_RENEWAL_MODE_KUBECTL_USE = 2;
+}
+
+message GetKubectlPolicyRequest {}
+
+message GetKubectlPolicyResponse {
+  string revision = 1;
+  KubectlPolicy policy = 2;
+  repeated KubectlClusterRow clusters = 3;
+  // The longest lease the hub gives now, whatever the policy says: set on a hub
+  // without a license in force, 0 otherwise.
+  int32 lease_cap_hours = 4;
+  // The stored rules cannot be read: policy holds the defaults, and kubectl
+  // reaches no cluster until SetKubectlPolicy replaces the rules.
+  bool unreadable = 5;
+}
+
+message SetKubectlPolicyRequest {
+  KubectlPolicy policy = 1;
+  string expected_revision = 2;
+}
+
+message SetKubectlPolicyResponse {
+  string revision = 1;
+}

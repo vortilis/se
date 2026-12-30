@@ -1,0 +1,38 @@
+{{- /*
+agents-install-configmap.yaml — public parameters an OIDC admin sees in the
+"Connect a cluster" commands. tunnel-gateway re-reads the file on every
+request, so renaming an agent ingress host never restarts the gateway and its
+tunnels. Endpoints exist only with the agent ingress. The agent runs the hub's
+Scout image and, by default, the agent chart of the hub's own version: chart
+and image versions move together. A build's metadata (X.Y.Z+build) is left out:
+the chart is published per release. The pull Secrets the agent's pods are to use
+(agents.install.imagePullSecrets) go in by name: the Secrets themselves live on
+each agent's cluster. Nothing secret belongs here; the agent CA certificate is
+served from the mounted CA Secret by the gateway itself.
+*/ -}}
+{{- if eq (include "vorp.agentsEnabled" .) "true" }}
+{{- $install := dict
+  "chartRef" (default (printf "oci://ghcr.io/vortilis/charts/vorpilot-agent:%s" (splitList "+" .Chart.Version | first)) (dig "install" "chartRef" "" .Values.agents))
+  "imageRepository" .Values.scout.image.repository
+  "imageTag" (include "vorp.imageTag" (list .Values.scout.image .))
+  "imageDigest" (default "" .Values.scout.image.digest)
+  "imagePullSecrets" (include "vorp.pullSecretNames" (dig "install" "imagePullSecrets" list .Values.agents | default list) | fromJsonArray)
+-}}
+{{- if eq (include "vorp.agentIngressEnabled" .) "true" }}
+{{- $ingress := .Values.agents.gateway.ingress }}
+{{- $_ := set $install "controlAddress" (printf "%s:443" $ingress.controlHostname) }}
+{{- $_ = set $install "controlServerName" $ingress.controlHostname }}
+{{- $_ = set $install "tunnelAddress" (printf "%s:443" $ingress.tunnelHostname) }}
+{{- $_ = set $install "tunnelServerName" $ingress.tunnelHostname }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: scout-agent-install
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-tunnel-gateway
+    {{- include "vorp.labels" . | nindent 4 }}
+data:
+  install.json: {{ toJson $install | quote }}
+{{- end }}

@@ -1,0 +1,54 @@
+# Custom oauth2-proxy error page.
+#
+# Two branches:
+#   - 403: oauth2-proxy refused the sign-in — the account is in no group of
+#     --allowed-group, its email is not verified, the ID token is for another
+#     audience (a client ID mismatch), or the CSRF cookie expired while the user
+#     sat on the provider's login page. Show "Access denied" with Sign out and
+#     Sign in again. The Sign-out target /oauth2/sign_out is ext_authz-bypassed per
+#     envoy-configmap, so it is reachable even for a rejected session. An automatic
+#     redirect to /sign_in would loop the user (the provider signs them in again →
+#     still refused → 403 again).
+#   - other codes, such as a session that ended: straight back to the sign-in.
+#
+# .StatusCode is set by oauth2-proxy at render time.
+# All strings English-only.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: oauth2-proxy-templates
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: oauth2-proxy
+    {{- include "vorp.labels" . | nindent 4 }}
+data:
+  error.html: |
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <title>{{ "{{ if eq .StatusCode 403 }}Access denied{{ else }}Redirecting...{{ end }}" }}</title>
+      {{ "{{ if ne .StatusCode 403 }}" }}
+      <meta http-equiv="refresh" content="0;url=/oauth2/sign_in">
+      {{ "{{ end }}" }}
+      <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+               max-width: 480px; margin: 80px auto; padding: 0 24px; color: #1a1a1a; }
+        h1 { font-size: 24px; margin-bottom: 8px; }
+        p { color: #555; line-height: 1.5; }
+        a.btn { display: inline-block; margin-top: 24px; padding: 10px 20px;
+                background: #1a1a1a; color: #fff; text-decoration: none; border-radius: 4px; }
+        a.btn:hover { background: #333; }
+      </style>
+    </head>
+    <body>
+      {{ "{{ if eq .StatusCode 403 }}" }}
+      <h1>Access denied</h1>
+      <p>You signed in, but this installation did not let you in. Your account may not be in a permitted group, or its email may not be verified.</p>
+      <p>If the sign-in page stayed open for a long time, sign in again. Otherwise, contact your administrator.</p>
+      <a class="btn" href="/oauth2/sign_in">Sign in again</a>
+      <a class="btn" href="/oauth2/sign_out">Sign out</a>
+      {{ "{{ else }}" }}
+      Redirecting to login&hellip;
+      {{ "{{ end }}" }}
+    </body>
+    </html>

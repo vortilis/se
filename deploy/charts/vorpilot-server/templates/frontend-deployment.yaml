@@ -1,0 +1,47 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: frontend
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  replicas: {{ int (default 1 .Values.frontend.replicas) }}
+  selector:
+    matchLabels:
+      app: frontend
+  template:
+    metadata:
+      labels:
+        app: frontend
+      {{- with .Values.frontend.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      # nginx reads no Kubernetes API.
+      automountServiceAccountToken: false
+      {{- with include "vorp.podScheduling" (list .Values.frontend $ (include "vorp.appSpreadDefaults" "frontend" | fromYaml)) | trim }}
+      {{- . | nindent 6 }}
+      {{- end }}
+      containers:
+      - name: nginx
+        image: {{ include "vorp.image" (list .Values.frontend.image $) }}
+        imagePullPolicy: {{ .Values.frontend.image.pullPolicy }}
+        {{- with include "vorp.extraEnv" .Values.frontend | trim }}
+        env:
+        {{- . | nindent 8 }}
+        {{- end }}
+        ports:
+        - containerPort: {{ .Values.frontend.port }}
+          name: http
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: {{ .Values.frontend.port }}
+          initialDelaySeconds: 2
+          periodSeconds: 5
+        resources:
+          {{- toYaml .Values.frontend.resources | nindent 10 }}
+{{ include "vorp.vpa" (dict "root" . "name" "frontend" "namespace" .Values.namespace "config" .Values.frontend.vpa) }}

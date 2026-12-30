@@ -1,0 +1,25 @@
+{{- /* Envoy, oauth2-proxy and the web UI hold no state of their own (the
+sign-in lives in the cookie, Envoy's routes in its ConfigMap), so `replicas` > 1
+keeps the way into the hub up through a node drain: the budget lets a drain take
+them one at a time. One replica gets no budget — it would protect nothing, and
+minAvailable 1 would block every drain of its node. AlwaysAllow lets a drain
+evict replicas that are not Ready (Kubernetes 1.27+, the chart's floor). */ -}}
+{{- range $component := list (dict "app" "envoy" "values" $.Values.envoy) (dict "app" "oauth2-proxy" "values" $.Values.oauth2Proxy) (dict "app" "frontend" "values" $.Values.frontend) }}
+{{- if gt (int (default 1 $component.values.replicas)) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $component.app }}
+  namespace: {{ $.Values.namespace }}
+  labels:
+    app: {{ $component.app }}
+    {{- include "vorp.labels" $ | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      app: {{ $component.app }}
+{{- end }}
+{{- end }}

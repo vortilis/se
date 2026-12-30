@@ -1,0 +1,360 @@
+# Builds, checks and publishes VorPilot Server: the images
+# vorpilot-scout and vorpilot-frontend and four Helm charts, from this repository and
+# the release of the open core that core.version names.
+#
+# A push of a branch release/vX.Y.Z builds and checks X.Y.Z and publishes nothing, so a
+# failure costs no version. A tag vX.Y.Z on main takes what the branch's run of the same
+# commit made within the last day (checked-run.sh), or builds and checks it here, and then
+#   publish   pushes the images and charts to the registry and signs them (keyless), and
+#             makes the release as a draft with the chart packages, images.txt and the two
+#             scripts for operators and the trial's compose.yaml;
+#   attest    attests, in the registry and for the packages, the commit and the workflow
+#             they come from. The run it names is the tag's, which as a rule took them from
+#             the branch's: its job version says from which;
+#   release   publishes the draft;
+#   index     lists the charts in the HTTPS chart repository (vars.CHART_INDEX_REPO).
+# Nothing else runs it: no other branch, no pull request.
+#
+# On another forge the same branch is built and checked in the same way, before its code
+# comes to GitHub, except that its machine may reuse what it built before; a tag there runs
+# nothing. Only GitHub publishes.
+#
+# After a failure use "Re-run failed jobs": they go on with the images that were
+# checked, for as long as the artifacts are kept, and what is published already stays.
+# "Re-run all jobs" may build other images, which are refused once the version is
+# published. For the same reason the branch's run is not run again after the tag.
+#
+# vars.REGISTRY publishes somewhere else than ghcr.io/vortilis, for a trial. In a private
+# repository nothing is signed or attested: both go into a public log.
+name: release
+
+on:
+  push:
+    branches: ["release/v*"]
+    tags: ["v*"]
+
+permissions: {}
+
+# A newer push of a branch replaces its run. Releases go one at a time, each to its end:
+# two at once could move latest back.
+concurrency:
+  group: release-${{ github.ref_type == 'tag' && 'tags' || github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  REGISTRY: ${{ vars.REGISTRY || 'ghcr.io/vortilis' }}
+  COSIGN_VERSION: v3.1.3
+  REGCTL_VERSION: v0.11.6
+
+jobs:
+  # Every other job needs this one, so a tag on another forge skips them all.
+  version:
+    if: github.ref_type == 'branch' || github.server_url == 'https://github.com'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read # the branch's run
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      checked: ${{ steps.checked.outputs.run }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: version
+        name: The version, and the core it is built with
+        run: |
+          version="$(.github/scripts/release-version.sh)"
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+      - id: checked
+        name: The run that built and checked this commit already
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          run="$(.github/scripts/checked-run.sh "$VERSION")"
+          echo "run=$run" >>"$GITHUB_OUTPUT"
+
+  # The charts and each image side by side. Where the branch's run made them, their steps
+  # are left out and not the jobs: whatever needs a skipped job is skipped with it.
+  charts:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      PART: charts
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - *checkout
+      - &helm
+        name: Helm
+        env:
+          HELM_VERSION: v3.22.0
+          HELM_SHA256: 1e4ab49e429626cf6c6958d914248b78c9730803c2751b87627e171dc800e7bb
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo helm.tar.gz "https://get.helm.sh/helm-$HELM_VERSION-linux-amd64.tar.gz"
+          echo "$HELM_SHA256  helm.tar.gz" | sha256sum -c -
+          tar -xzf helm.tar.gz linux-amd64/helm
+          sudo install -m 0755 linux-amd64/helm /usr/local/bin/helm
+      - name: Package and check the charts
+        if: &unmade needs.version.outputs.checked == ''
+        run: .github/scripts/package-charts.sh "$VERSION" "$RUNNER_TEMP/release"
+      - &trivy
+        name: Trivy
+        if: *unmade
+        env:
+          TRIVY_VERSION: 0.75.0
+          TRIVY_SHA256: c6e65abddb348e25f10549df887045629cf28cc72453cd1c63acb717316b3f3f
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo trivy.tar.gz "https://github.com/aquasecurity/trivy/releases/download/v$TRIVY_VERSION/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "$TRIVY_SHA256  trivy.tar.gz" | sha256sum -c -
+          tar -xzf trivy.tar.gz trivy
+          sudo install -m 0755 trivy /usr/local/bin/trivy
+      - name: Scan the other images the hub's chart runs
+        if: *unmade
+        run: .github/scripts/check-images.sh "$VERSION" "$RUNNER_TEMP/release" third-party
+      # What the jobs of a tag publish, in this run or in the tag's. Another forge publishes
+      # nothing, and may not support this version of the action.
+      - &keep
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.version.outputs.checked == '' && github.server_url == 'https://github.com'
+        with:
+          name: release-${{ env.PART }}
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+          retention-days: 7 # how long a failed release can be finished
+          compression-level: 0 # the layers are compressed already
+
+  image:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false # a failed one is built again alone
+      matrix:
+        component: [scout, frontend]
+    env:
+      PART: ${{ matrix.component }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - *checkout
+      # cosign's installer calls it. GitHub's machines have it, those of another forge may not.
+      - name: envsubst
+        run: command -v envsubst || { sudo apt-get update -qq && sudo apt-get install -y -qq gettext-base; }
+      # The images these two run are pinned as well: they take part in the build.
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        if: *unmade
+        with:
+          image: tonistiigi/binfmt:latest@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+      # GitHub throws its machine away as it is, so there every build starts from nothing.
+      # Another forge may keep its own: what was built stays for the next run, and what Go
+      # compiled (the cache mounts of the Dockerfiles) longest. BuildKit's own limits drop
+      # that first, after two days. Both limits here count everything the builder holds:
+      # above the first, layers go; above the second, Go's caches too.
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: *unmade
+        with:
+          name: vorpilot-server
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+          cleanup: ${{ github.server_url != 'https://github.com' }}
+          keep-state: ${{ github.server_url != 'https://github.com' }}
+          buildkitd-config-inline: |
+            [worker.oci]
+              gc = true
+              [[worker.oci.gcpolicy]]
+                filters = ["type!=exec.cachemount"]
+                maxUsedSpace = "8GB"
+                minFreeSpace = "10GB"
+              [[worker.oci.gcpolicy]]
+                all = true
+                maxUsedSpace = "15GB"
+                minFreeSpace = "10GB"
+      # Before regctl, whose installer checks the signature of what it downloads only when
+      # cosign is there.
+      - &cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+      - &regctl
+        uses: regclient/actions/regctl-installer@1b705e32d40851370799ea5814e83d0a5f6a70dc # v0.1.0
+        with:
+          release: ${{ env.REGCTL_VERSION }}
+      - *trivy
+      - name: Build the image
+        if: *unmade
+        run: .github/scripts/build-images.sh "$VERSION" "$RUNNER_TEMP/release" "$PART"
+      - name: Check the image
+        if: *unmade
+        run: .github/scripts/check-images.sh "$VERSION" "$RUNNER_TEMP/release" "$PART"
+      - *keep
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [version, charts, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      actions: read # what the branch's run made
+      contents: write # the draft release
+      packages: write # push to the registry
+      id-token: write # keyless signing
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.version.outputs.version }}
+    outputs:
+      scout: ${{ steps.publish.outputs.scout }}
+      frontend: ${{ steps.publish.outputs.frontend }}
+      vorpilot-server: ${{ steps.publish.outputs.vorpilot-server }}
+      vorpilot-agent: ${{ steps.publish.outputs.vorpilot-agent }}
+      vorpilot-rbac-bootstrap: ${{ steps.publish.outputs.vorpilot-rbac-bootstrap }}
+      vorpilot-crds: ${{ steps.publish.outputs.vorpilot-crds }}
+    steps:
+      - *checkout
+      - *cosign
+      - *regctl
+      - *helm
+      - &result
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release
+          # The branch's run, or without these two this one.
+          run-id: ${{ needs.version.outputs.checked || github.run_id }}
+          github-token: ${{ needs.version.outputs.checked && github.token }}
+      - name: Log in to the registry
+        run: |
+          echo "$GH_TOKEN" | docker login "${REGISTRY%%/*}" --username "$GITHUB_ACTOR" --password-stdin
+          echo "$GH_TOKEN" | helm registry login "${REGISTRY%%/*}" --username "$GITHUB_ACTOR" --password-stdin
+      - id: publish
+        name: Push and sign
+        env:
+          IDENTITY: ${{ !github.event.repository.private && format('{0}/{1}', github.server_url, github.workflow_ref) || '' }}
+        run: |
+          .github/scripts/publish.sh "$VERSION" "$RUNNER_TEMP/release" "$REGISTRY" "$IDENTITY"
+          cat "$RUNNER_TEMP/release/digests.env" >>"$GITHUB_OUTPUT"
+      - name: The release, as a draft
+        run: .github/scripts/github-release.sh draft "$VERSION" "$RUNNER_TEMP/release"
+
+  # One per image and chart: a failed one is finished alone. A second attempt in each: the
+  # token of keyless signing times out now and then, and by now everything is published.
+  attest:
+    if: github.ref_type == 'tag'
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      packages: write # the attestation lies beside the image
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: vorpilot-scout, output: scout }
+          - { name: vorpilot-frontend, output: frontend }
+          - { name: charts/vorpilot-server, output: vorpilot-server }
+          - { name: charts/vorpilot-agent, output: vorpilot-agent }
+          - { name: charts/vorpilot-rbac-bootstrap, output: vorpilot-rbac-bootstrap }
+          - { name: charts/vorpilot-crds, output: vorpilot-crds }
+    steps:
+      - name: Its digest
+        env:
+          DIGEST: ${{ needs.publish.outputs[matrix.output] }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "error: no digest was published" >&2; exit 1; }
+          echo "$GH_TOKEN" | docker login "${REGISTRY%%/*}" --username "$GITHUB_ACTOR" --password-stdin
+      - id: first
+        if: ${{ !github.event.repository.private }}
+        continue-on-error: true
+        uses: &attest-action actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with: &image-subject
+          subject-name: ${{ env.REGISTRY }}/${{ matrix.name }}
+          subject-digest: ${{ needs.publish.outputs[matrix.output] }}
+          push-to-registry: true
+      - if: steps.first.outcome == 'failure'
+        uses: *attest-action
+        with: *image-subject
+
+  # The chart packages as files, for `gh attestation verify <package>`.
+  attest-packages:
+    if: github.ref_type == 'tag'
+    needs: [version, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      actions: read # what the branch's run made
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - *result
+      - id: first
+        if: ${{ !github.event.repository.private }}
+        continue-on-error: true
+        uses: *attest-action
+        with: &package-subject
+          subject-path: ${{ runner.temp }}/release/charts/*.tgz
+      - if: steps.first.outcome == 'failure'
+        uses: *attest-action
+        with: *package-subject
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [attest, attest-packages]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - *checkout
+      - name: Publish the release
+        run: .github/scripts/github-release.sh publish "${GITHUB_REF_NAME#v}"
+
+  # Afterwards: helm cannot download the files of a draft. The packages come from the
+  # release, so this can be run again at any time; a version listed already is kept.
+  index:
+    if: github.ref_type == 'tag' && vars.CHART_INDEX_REPO != ''
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - *checkout
+      - *helm
+      - name: List the charts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHART_INDEX_REPO: ${{ vars.CHART_INDEX_REPO }}
+          CHART_INDEX_TOKEN: ${{ secrets.CHART_INDEX_TOKEN }}
+        run: |
+          mkdir "$RUNNER_TEMP/charts"
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/charts" --pattern 'vorpilot-*.tgz'
+          for package in "$RUNNER_TEMP"/charts/*.tgz; do
+            .github/scripts/publish-chart-index.sh "$package" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
+          done

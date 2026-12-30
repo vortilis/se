@@ -1,0 +1,21 @@
+{{- /* With several replicas, a voluntary disruption (node drain) keeps one
+instance, and with it this cluster's tunnel, up. One replica gets no budget:
+minAvailable 1 would block every drain of its node. AlwaysAllow lets a drain
+evict replicas that are not Ready (no tunnel to the hub: hub outage, no
+identity yet, revoked registration): protecting pods that serve nothing must
+not block the maintenance of nodes. The field needs Kubernetes 1.27+,
+the chart's kubeVersion floor. */ -}}
+{{- if gt (int (include "vorp-agent.replicas" .)) 1 }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "vorp-agent.fullname" . }}
+  labels:
+    {{- include "vorp-agent.labels" . | nindent 4 }}
+spec:
+  minAvailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      {{- include "vorp-agent.selectorLabels" . | nindent 6 }}
+{{- end }}

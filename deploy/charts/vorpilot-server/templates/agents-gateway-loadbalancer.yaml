@@ -1,0 +1,54 @@
+{{- /*
+agents-gateway-loadbalancer.yaml — agent ingress, loadBalancer mode: two
+Services of type LoadBalancer straight to the tunnel gateway pods, the usual
+entry on cloud clusters, no Gateway API involved. Control and tunnel each get
+an address of their own on 443, so agent clusters only ever dial out to 443;
+each ingress hostname is pointed (DNS) at its Service's address. TLS passes
+through untouched: agents verify the hub's certificate for their hostname and
+authenticate with mTLS or an enrollment token, and Scout bounds the accepted
+connections itself (SCOUT_AGENT_MAX_CONTROL_CONNECTIONS,
+SCOUT_GATEWAY_TUNNEL_MAX_AGENT_CONNECTIONS). externalTrafficPolicy stays Cluster
+by default: with an L2 announcer, Local would send every agent to one node and
+leave the gateway replicas on other nodes unreachable. A LoadBalancer Service
+also opens a NodePort on every node, which loadBalancerSourceRanges does not
+filter; allocateLoadBalancerNodePorts=false drops it where the balancer does
+not need it (an L2 announcer, a cloud balancer that targets the pods).
+*/ -}}
+{{- if eq (include "vorp.agentLoadBalancerIngress" .) "true" }}
+{{- $balancer := default (dict) (dig "ingress" "loadBalancer" (dict) .Values.agents.gateway) }}
+{{- range $endpoint := list
+  (dict "name" "vorp-agent-control" "role" "control" "port" $.Values.agents.gateway.bootstrapPort)
+  (dict "name" "vorp-agent-tunnel" "role" "tunnel" "port" (include "vorp.agentTunnel" (list $ "agentPort"))) }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $endpoint.name }}
+  namespace: {{ $.Values.namespace }}
+  labels:
+    app: scout-tunnel-gateway
+    {{- include "vorp.labels" $ | nindent 4 }}
+  {{- with (dig $endpoint.role "annotations" (dict) $balancer) }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: LoadBalancer
+  {{- with $balancer.loadBalancerClass }}
+  loadBalancerClass: {{ . | quote }}
+  {{- end }}
+  {{- with $balancer.loadBalancerSourceRanges }}
+  loadBalancerSourceRanges:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  externalTrafficPolicy: {{ default "Cluster" $balancer.externalTrafficPolicy }}
+  allocateLoadBalancerNodePorts: {{ dig "allocateLoadBalancerNodePorts" true $balancer }}
+  selector:
+    app: scout-tunnel-gateway
+  ports:
+  - name: agent-{{ $endpoint.role }}
+    port: 443
+    targetPort: {{ int $endpoint.port }}
+    protocol: TCP
+{{- end }}
+{{- end }}

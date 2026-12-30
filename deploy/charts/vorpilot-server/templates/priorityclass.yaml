@@ -1,0 +1,21 @@
+{{- /* The hub's PriorityClass (priorityClass.create, on by default): every pod
+of the hub runs at it unless scheduling.priorityClassName names another, so a
+full cluster evicts other workloads before the hub that serves access to it.
+Below the system classes (2000000000 and up), never the cluster default. The
+Envoy Gateway proxy pods cannot take it (EnvoyProxy has no such field). The
+value defaults here too: a release upgraded with --reuse-values and only
+priorityClass.create set has no value, and 0 would be the cluster default
+priority. Kubernetes keeps a class's value immutable — a new value needs a new
+name. */ -}}
+{{- with include "vorp.priorityClassName" . }}
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: {{ . }}
+  labels:
+    {{- include "vorp.labels" $ | nindent 4 }}
+value: {{ int (default 1000000 $.Values.priorityClass.value) }}
+globalDefault: false
+preemptionPolicy: PreemptLowerPriority
+description: "VorPilot hub ({{ $.Values.namespace }}/{{ $.Release.Name }}): its pods are evicted after other workloads."
+{{- end }}

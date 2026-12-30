@@ -1,0 +1,96 @@
+{{- /*
+scout-kube-proxy RBAC. Read-only except the status of tokens (each token's
+last use): only the hub's ServiceAccount creates, deletes or renews tokens and
+grants. Whoever can write a token object can act as anyone, so the role never
+gets more.
+*/ -}}
+{{- if eq (include "vorp.kubeAccessEnabled" .) "true" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: scout-kube-proxy
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-kube-proxy
+    {{- include "vorp.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "vorp.fingerprintRBACName" (list . "scout-kube-proxy") }}
+  labels:
+    app: scout-kube-proxy
+    {{- include "vorp.labels" . | nindent 4 }}
+rules:
+- apiGroups: [""]
+  resources: ["namespaces"]
+  resourceNames: ["kube-system"]
+  verbs: ["get"]
+# Ready only once the CRDs of tokens and grants fit its version.
+- apiGroups: ["apiextensions.k8s.io"]
+  resources: ["customresourcedefinitions"]
+  resourceNames: ["kubeaccesstokens.kubeaccess.vortilis.com", "kubeaccessgrants.kubeaccess.vortilis.com"]
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "vorp.fingerprintRBACName" (list . "scout-kube-proxy") }}
+  labels:
+    app: scout-kube-proxy
+    {{- include "vorp.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "vorp.fingerprintRBACName" (list . "scout-kube-proxy") }}
+subjects:
+- kind: ServiceAccount
+  name: scout-kube-proxy
+  namespace: {{ .Values.namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: scout-kube-proxy
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-kube-proxy
+    {{- include "vorp.labels" . | nindent 4 }}
+rules:
+# The license and the visibility policy (Get, then Watch with fieldSelector
+# metadata.name).
+- apiGroups: [""]
+  resources: ["secrets"]
+  resourceNames: ["scout-license", "scout-cluster-visibility"]
+  verbs: ["get", "watch"]
+- apiGroups: ["kubeaccess.vortilis.com"]
+  resources: ["kubeaccesstokens", "kubeaccessgrants"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["kubeaccess.vortilis.com"]
+  # Tokens: the last use and the last time a stream was open. Leases (grants)
+  # are written by the hub's leader alone: only it knows the seats.
+  resources: ["kubeaccesstokens/status"]
+  verbs: ["patch"]
+- apiGroups: ["kubeaccess.vortilis.com"]
+  # DELETE /kube/-/token: the setup scripts revoke an earlier run's token with
+  # that token itself. Grants are the hub's alone.
+  resources: ["kubeaccesstokens"]
+  verbs: ["delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: scout-kube-proxy
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-kube-proxy
+    {{- include "vorp.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: scout-kube-proxy
+subjects:
+- kind: ServiceAccount
+  name: scout-kube-proxy
+  namespace: {{ .Values.namespace }}
+{{- end }}

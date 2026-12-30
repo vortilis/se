@@ -1,0 +1,131 @@
+syntax = "proto3";
+
+package scout.v1;
+
+option go_package = "vortilis.com/vorpilot/internal/enterprise/gen/go/scout/v1;sescoutv1";
+
+// ===================================================================
+// HubHelmSourcesService - the hub's own chart sources
+// ===================================================================
+// The Admins area's list of chart sources the Helm releases pages read: it
+// adds to the sources the chart's values set (scout.helmSources), without a
+// redeploy. The values' sources are shown read-only; a name they have cannot
+// be added. Passwords only go in: an answer says whether one is stored,
+// never what it is. Admins only: every method answers PermissionDenied to
+// anyone else and on a hub without an OIDC guard. Any replica answers: the
+// list lives in a Secret every replica follows. A change answers with the
+// list as the replica that made it holds it, so the next read need not reach
+// the same replica.
+//
+// allow_internal on a source of the hub's list takes effect only where the
+// hub's values allow it (scout.helmSourcesAdmin.allowInternal); a cloud's
+// metadata addresses stay refused either way.
+service HubHelmSourcesService {
+  // ListHubHelmSources returns the values' sources and the hub's own.
+  rpc ListHubHelmSources(ListHubHelmSourcesRequest) returns (ListHubHelmSourcesResponse);
+
+  // SaveHubHelmSource adds a source or changes one (by previous_name), after
+  // trying it unless skip_check: a source that cannot be read is not saved,
+  // and the answer says why.
+  rpc SaveHubHelmSource(SaveHubHelmSourceRequest) returns (SaveHubHelmSourceResponse);
+
+  // CheckHubHelmSource tries a source as the form holds it (the stored
+  // password when no new one is given) without saving anything.
+  rpc CheckHubHelmSource(SaveHubHelmSourceRequest) returns (CheckHubHelmSourceResponse);
+
+  // RemoveHubHelmSource removes a source of the hub's own list.
+  rpc RemoveHubHelmSource(RemoveHubHelmSourceRequest) returns (RemoveHubHelmSourceResponse);
+
+  // SetHubArtifactHub switches Artifact Hub on or off for "Install chart":
+  // the search then covers the public catalog, and a chart it lists installs
+  // from the repository the catalog names (public addresses only, never with
+  // credentials). Refused while the hub's values switch it on
+  // (scout.artifactHub.enabled): that wins.
+  rpc SetHubArtifactHub(SetHubArtifactHubRequest) returns (SetHubArtifactHubResponse);
+}
+
+// One source as the Admins area shows it.
+message HubHelmSource {
+  string name = 1;
+  // "http" (a chart repository with index.yaml) or "oci".
+  string kind = 2;
+  string url = 3;
+  // The source may resolve to the cluster's own addresses.
+  bool allow_internal = 4;
+  // The hub's own list: user name, and whether a password is stored.
+  string username = 5;
+  bool has_password = 6;
+  // A values source: the Secret it takes its credentials from, if any.
+  string credentials_secret = 7;
+  // The hub's list: a values source has the same name, and that one is used.
+  bool shadowed = 8;
+}
+
+message ListHubHelmSourcesRequest {}
+
+message ListHubHelmSourcesResponse {
+  // The chart's values (scout.helmSources), read-only here.
+  repeated HubHelmSource configured = 1;
+  // The hub's own list, edited here.
+  repeated HubHelmSource added = 2;
+  // The stored list does not parse: none of it is used, and changes are
+  // refused until the Secret is fixed or deleted.
+  string unreadable = 3;
+  // The list has not been read yet (the replica just started).
+  bool loading = 4;
+  // The hub's values let admins set allow_internal; without it the hub's
+  // sources are used without it and saving one with it is refused.
+  bool allow_internal_permitted = 5;
+  // Artifact Hub: the Admins area's switch, and whether the hub's values
+  // switch it on (then it is on whatever the switch says).
+  bool artifact_hub = 6;
+  bool artifact_hub_by_values = 7;
+}
+
+message SetHubArtifactHubRequest {
+  bool enabled = 1;
+}
+
+message SetHubArtifactHubResponse {
+  // The list after the change.
+  ListHubHelmSourcesResponse sources = 1;
+}
+
+message SaveHubHelmSourceRequest {
+  // The source being changed; empty adds one.
+  string previous_name = 1;
+  string name = 2;
+  string kind = 3;
+  string url = 4;
+  bool allow_internal = 5;
+  string username = 6;
+  // Replaces the stored password when set_password; empty with set_password
+  // removes it. Without set_password the stored one stays.
+  string password = 7;
+  bool set_password = 8;
+  // Save without trying the source first ("Save anyway").
+  bool skip_check = 9;
+}
+
+message SaveHubHelmSourceResponse {
+  // The list after the change (as it was when the check failed).
+  ListHubHelmSourcesResponse sources = 1;
+  // Why the source could not be read, in a few words; set, nothing was saved.
+  string check_error = 2;
+}
+
+message CheckHubHelmSourceResponse {
+  // Why the source could not be read, in a few words; empty when it answered.
+  string error = 1;
+  // The charts an HTTP repository's index lists; -1 for a registry.
+  int32 charts = 2;
+}
+
+message RemoveHubHelmSourceRequest {
+  string name = 1;
+}
+
+message RemoveHubHelmSourceResponse {
+  // The list after the change.
+  ListHubHelmSourcesResponse sources = 1;
+}

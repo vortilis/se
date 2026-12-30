@@ -1,0 +1,120 @@
+# Internal Envoy — app-level proxy (gRPC-Web, ext_authz, routing).
+# No TLS — the UI Gateway (any Gateway API controller) terminates it.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: envoy
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: envoy
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  replicas: {{ int (default 1 .Values.envoy.replicas) }}
+  selector:
+    matchLabels:
+      app: envoy
+  template:
+    metadata:
+      labels:
+        app: envoy
+      annotations:
+        checksum/envoy-config: {{ include (print $.Template.BasePath "/envoy-configmap.yaml") . | sha256sum }}
+        checksum/oidc-ca: {{ .Values.oidc.caBundle | sha256sum }}
+        {{- include "vorp.metricsPodAnnotations" . | nindent 8 }}
+    spec:
+      # Envoy reads no Kubernetes API.
+      automountServiceAccountToken: false
+      {{- with include "vorp.podScheduling" (list .Values.envoy $ (include "vorp.appSpreadDefaults" "envoy" | fromYaml)) | trim }}
+      {{- . | nindent 6 }}
+      {{- end }}
+      # The distroless Envoy image's user; the CA bundle init runs as it too.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      {{- if .Values.oidc.caBundle }}
+      initContainers:
+      # The Scout image's system CA bundle plus oidc.caBundle, so Envoy trusts a
+      # private IdP and keeps the public roots. Built by the Scout image's
+      # ca-bundle role: the distroless Envoy image has no shell. A file that is
+      # not only complete PEM certificates stops the pod with the reason in this
+      # container's log. With it, a new Scout image also rolls Envoy.
+      - name: oidc-ca-bundle
+        image: {{ include "vorp.image" (list .Values.scout.image $) }}
+        imagePullPolicy: {{ .Values.scout.image.pullPolicy }}
+        # The reason of a refused bundle shows in kubectl describe pod too.
+        terminationMessagePolicy: FallbackToLogsOnError
+        securityContext:
+          {{- include "vorp.containerSecurity" . | nindent 10 }}
+        env:
+        - name: SCOUT_PROCESS_ROLE
+          value: ca-bundle
+        - name: SCOUT_CA_BUNDLE_CUSTOM
+          value: /etc/vorp-oidc-source/ca.crt
+        - name: SCOUT_CA_BUNDLE_OUT
+          value: /etc/vorp-oidc/ca.crt
+        resources:
+          requests: {cpu: 10m, memory: 16Mi}
+          limits: {memory: 64Mi}
+        volumeMounts:
+        - name: oidc-ca-source
+          mountPath: /etc/vorp-oidc-source/ca.crt
+          subPath: ca.crt
+          readOnly: true
+        - name: oidc-ca-effective
+          mountPath: /etc/vorp-oidc
+      {{- end }}
+      containers:
+      - name: envoy
+        image: {{ include "vorp.image" (list .Values.envoy.image $) }}
+        imagePullPolicy: {{ .Values.envoy.image.pullPolicy }}
+        securityContext:
+          {{- include "vorp.containerSecurity" . | nindent 10 }}
+        args: ["-c", "/etc/envoy/envoy.yaml"]
+        {{- with include "vorp.extraEnv" .Values.envoy | trim }}
+        env:
+        {{- . | nindent 8 }}
+        {{- end }}
+        ports:
+        - containerPort: {{ .Values.envoy.port }}
+          name: http
+        {{- if eq (include "vorp.kubeAccessEnabled" .) "true" }}
+        - containerPort: {{ include "vorp.kubeAccess" (list . "envoyPort" 8081) }}
+          name: kube
+        {{- end }}
+        {{- include "vorp.metricsContainerPort" . | nindent 8 }}
+        volumeMounts:
+        - name: config
+          mountPath: /etc/envoy/envoy.yaml
+          subPath: envoy.yaml
+          readOnly: true
+        # The root filesystem is read-only; Envoy's scratch space.
+        - name: tmp
+          mountPath: /tmp
+        {{- if .Values.oidc.caBundle }}
+        - name: oidc-ca-effective
+          mountPath: /etc/vorp-oidc
+          readOnly: true
+        {{- end }}
+        readinessProbe:
+          tcpSocket:
+            port: {{ .Values.envoy.port }}
+          initialDelaySeconds: 3
+          periodSeconds: 5
+        resources:
+          {{- toYaml .Values.envoy.resources | nindent 10 }}
+      volumes:
+      - name: tmp
+        emptyDir: {}
+      - name: config
+        configMap:
+          name: envoy-config
+      {{- if .Values.oidc.caBundle }}
+      - name: oidc-ca-source
+        configMap:
+          name: oidc-ca
+      - name: oidc-ca-effective
+        emptyDir: {}
+      {{- end }}
+{{ include "vorp.vpa" (dict "root" . "name" "envoy" "namespace" .Values.namespace "config" .Values.envoy.vpa) }}

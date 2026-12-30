@@ -1,0 +1,224 @@
+{{- /*
+deployment.yaml: the remote-agent Deployment. Every replica serves its own
+control stream and its own tunnel connections, one to every hub gateway
+replica; the holder of the chart-owned writer Lease also enrolls, renews, and
+publishes. Secrets reach the process only as files.
+*/ -}}
+{{- /* Each host is its own TLS server name; host + port keys make a mismatch
+       impossible to configure. */ -}}
+{{- include "vorp-agent.validateGateway" . -}}
+{{- include "vorp-agent.validateKeepalive" (dict "name" "gateway.keepaliveTime" "value" .Values.gateway.keepaliveTime "min" 300 "max" 86400 "minText" "5m" "maxText" "24h") -}}
+{{- include "vorp-agent.validateKeepalive" (dict "name" "agent.tunnel.keepaliveTime" "value" (dig "tunnel" "keepaliveTime" "30s" .Values.agent) "min" 20 "max" 3600 "minText" "20s" "maxText" "1h") -}}
+{{- include "vorp-agent.validateWriterLease" . -}}
+{{- include "vorp-agent.validateRbacBootstrap" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "vorp-agent.fullname" . }}
+  labels:
+    {{- include "vorp-agent.labels" . | nindent 4 }}
+spec:
+  replicas: {{ include "vorp-agent.replicas" . }}
+  # The writer Lease keeps an overlapping old and new pod from both writing,
+  # so a rollout brings the new instance up before the old one leaves.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      {{- include "vorp-agent.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "vorp-agent.labels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ toJson (dict "gateway" (omit .Values.gateway "caBundle" "caBundleBase64") "agent" .Values.agent "enrollmentSecret" (include "vorp-agent.enrollmentSecret" .)) | sha256sum }}
+        {{- /* A new enrollment or recovery token rolls the agent, which
+               then enrolls with it at once instead of after the kubelet refreshes
+               the mounted Secret. A digest of the trimmed value, as the agent reads
+               it; --reuse-values upgrades keep it, so they roll nothing. An
+               operator-owned existingSecretName is invisible here. */}}
+        {{- if not .Values.enrollment.existingSecretName }}
+        checksum/enrollment-token: {{ .Values.enrollment.token | default "" | trim | sha256sum }}
+        {{- end }}
+        {{- if and (include "vorp-agent.metricsEnabled" .) .Values.metrics.podAnnotations }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ include "vorp-agent.metricsPort" . | quote }}
+        prometheus.io/path: /metrics
+        {{- end }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "vorp-agent.fullname" . }}
+      automountServiceAccountToken: true
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ if kindIs "string" . }}{{ . }}{{ else }}{{ get . "name" }}{{ end }}
+        {{- end }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ include "vorp-agent.terminationGrace" . }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: remote-agent
+        image: {{ include "vorp-agent.image" . | quote }}
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        # A crash's last lines show in the pod's lastState.terminated.message.
+        terminationMessagePolicy: FallbackToLogsOnError
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+          readOnlyRootFilesystem: true
+        ports:
+        - name: tunnel-health
+          containerPort: {{ .Values.agent.tunnel.healthPort }}
+        {{- if include "vorp-agent.metricsEnabled" . }}
+        - name: metrics
+          containerPort: {{ include "vorp-agent.metricsPort" . }}
+        {{- end }}
+        env:
+        - name: SCOUT_PROCESS_ROLE
+          value: remote-agent
+        {{- if include "vorp-agent.metricsEnabled" . }}
+        - name: SCOUT_METRICS_PORT
+          value: {{ include "vorp-agent.metricsPort" . | quote }}
+        {{- end }}
+        {{- /* Defaults here too: values from an older chart (--reuse-values) lack both. */}}
+        - name: SCOUT_LOG_LEVEL
+          value: {{ .Values.logLevel | default "INFO" | quote }}
+        - name: SCOUT_LOG_FORMAT
+          value: {{ .Values.logFormat | default "json" | quote }}
+        - name: SCOUT_REMOTE_AGENT_GATEWAY_ADDRESS
+          value: {{ include "vorp-agent.gatewayAddress" . | quote }}
+        - name: SCOUT_REMOTE_AGENT_GATEWAY_SERVER_NAME
+          value: {{ .Values.gateway.host | quote }}
+        - name: SCOUT_REMOTE_AGENT_GATEWAY_KEEPALIVE_TIME
+          value: {{ .Values.gateway.keepaliveTime | quote }}
+        - name: SCOUT_REMOTE_AGENT_TUNNEL_ENABLED
+          value: {{ .Values.agent.tunnel.enabled | quote }}
+        - name: SCOUT_REMOTE_AGENT_TUNNEL_GATEWAY_ADDRESS
+          value: {{ include "vorp-agent.tunnelAddress" . | quote }}
+        - name: SCOUT_REMOTE_AGENT_TUNNEL_SERVER_NAME
+          value: {{ .Values.gateway.tunnelHost | quote }}
+        - name: SCOUT_REMOTE_AGENT_TUNNEL_CA_FILE
+          value: /etc/scout/remote-agent/gateway/ca.crt
+        - name: SCOUT_REMOTE_AGENT_TUNNEL_HEALTH_ADDRESS
+          value: {{ printf "0.0.0.0:%v" .Values.agent.tunnel.healthPort | quote }}
+        - name: SCOUT_REMOTE_AGENT_TUNNEL_KEEPALIVE_TIME
+          value: {{ dig "tunnel" "keepaliveTime" "30s" .Values.agent | quote }}
+        - name: SCOUT_REMOTE_AGENT_TUNNEL_SHUTDOWN_TIMEOUT
+          value: {{ dig "tunnel" "shutdownTimeout" "30s" .Values.agent | quote }}
+        - name: SCOUT_REMOTE_AGENT_TUNNEL_MAX_STREAMS
+          value: {{ printf "%d" (int (dig "tunnel" "maxStreams" 1024 .Values.agent)) | quote }}
+        - name: SCOUT_REMOTE_AGENT_DISPLAY_NAME
+          value: {{ .Values.agent.displayName | quote }}
+        - name: SCOUT_REMOTE_AGENT_IDENTITY_SECRET_NAME
+          value: {{ .Values.agent.identitySecretName | quote }}
+        - name: SCOUT_REMOTE_AGENT_ACCESS_SERVICE_ACCOUNT
+          value: {{ .Values.agent.accessServiceAccountName | quote }}
+        - name: SCOUT_REMOTE_AGENT_TOKEN_TTL
+          value: {{ .Values.agent.tokenTtl | quote }}
+        - name: SCOUT_REMOTE_AGENT_TOKEN_REFRESH_BEFORE
+          value: {{ .Values.agent.tokenRefreshBefore | quote }}
+        - name: SCOUT_REMOTE_AGENT_RPC_TIMEOUT
+          value: {{ .Values.agent.rpcTimeout | quote }}
+        - name: SCOUT_REMOTE_AGENT_RETRY_INITIAL_DELAY
+          value: {{ .Values.agent.retryInitialDelay | quote }}
+        - name: SCOUT_REMOTE_AGENT_RETRY_MAX_DELAY
+          value: {{ .Values.agent.retryMaxDelay | quote }}
+        - name: SCOUT_REMOTE_AGENT_KUBERNETES_TLS_SERVER_NAME
+          value: {{ .Values.agent.kubernetesTlsServerName | quote }}
+        - name: SCOUT_REMOTE_AGENT_MAX_MESSAGE_BYTES
+          value: {{ .Values.agent.maxMessageBytes | quote }}
+        # Lease candidate identity; the only env value taken from the API.
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        {{- /* dig: releases upgraded with --reuse-values carry no writerLease. */}}
+        - name: SCOUT_REMOTE_AGENT_WRITER_LEASE_NAME
+          value: {{ include "vorp-agent.writerLeaseName" . | quote }}
+        - name: SCOUT_REMOTE_AGENT_WRITER_LEASE_DURATION
+          value: {{ dig "writerLease" "duration" "15s" .Values.agent | quote }}
+        - name: SCOUT_REMOTE_AGENT_WRITER_RENEW_DEADLINE
+          value: {{ dig "writerLease" "renewDeadline" "10s" .Values.agent | quote }}
+        - name: SCOUT_REMOTE_AGENT_WRITER_RETRY_PERIOD
+          value: {{ dig "writerLease" "retryPeriod" "2s" .Values.agent | quote }}
+        - name: SCOUT_REMOTE_AGENT_WRITER_STEP_DOWN_AFTER
+          value: {{ dig "writerLease" "stepDownAfter" "2m" .Values.agent | quote }}
+        - name: SCOUT_REMOTE_AGENT_RENEWAL_SWITCH_SPREAD
+          value: {{ dig "renewalSwitchSpread" "5m" .Values.agent | quote }}
+        volumeMounts:
+        - name: gateway-ca
+          mountPath: /etc/scout/remote-agent/gateway
+          readOnly: true
+        - name: enrollment
+          mountPath: /etc/scout/remote-agent/enrollment
+          readOnly: true
+        - name: runtime-tmp
+          mountPath: /tmp
+        # /readyz fails until the agent holds a connection to all ready hub
+        # gateway replicas but one (to the only one, when there is one);
+        # /healthz only reports that the process runs. Ready therefore means
+        # "this instance carries traffic", so a rollout keeps the old pod
+        # until the new one has connected.
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: tunnel-health
+          initialDelaySeconds: 3
+          periodSeconds: 5
+          failureThreshold: 12
+        resources:
+          {{- toYaml .Values.resources | nindent 10 }}
+      volumes:
+      - name: gateway-ca
+        configMap:
+          name: {{ include "vorp-agent.fullname" . }}-gateway
+      - name: enrollment
+        secret:
+          secretName: {{ include "vorp-agent.enrollmentSecret" . }}
+          items:
+          - key: token
+            path: token
+      - name: runtime-tmp
+        emptyDir:
+          medium: Memory
+          sizeLimit: 16Mi
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.affinity }}
+      affinity:
+        {{- toYaml .Values.affinity | nindent 8 }}
+      {{- else }}
+      # Soft spread: a single-node spoke still schedules every replica. Rendered
+      # for any replica count so scaling never changes the pod template.
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  {{- include "vorp-agent.selectorLabels" . | nindent 18 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with include "vorp-agent.priorityClassName" . }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}

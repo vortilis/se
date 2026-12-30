@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "$comment": "No additionalProperties=false at the top: as a subchart the values also carry Helm's global block.",
+  "properties": {
+    "enabled": {"type": "boolean", "description": "Read only as a subchart (the parent's condition); a standalone install ignores it."},
+    "ce": {"type": ["boolean", "null"], "description": "Server CE: no impersonate right, no group bindings, ServiceAccount vorpilot-ce by default; absent counts as false."},
+    "serviceAccount": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": {"type": ["boolean", "null"], "description": "false leaves only the impersonated-group bindings; absent counts as true."},
+        "name": {"type": "string", "maxLength": 247, "description": "Empty: scout-impersonator, or vorpilot-ce with ce=true. At most 247 characters, so that <name>-token stays a valid name."},
+        "namespace": {"type": "string", "minLength": 1, "maxLength": 63}
+      }
+    },
+    "legacyToken": {"type": "boolean"},
+    "rbac": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "impersonate": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "apiGroups": {"$ref": "#/$defs/strings"},
+            "resources": {"$ref": "#/$defs/strings"}
+          }
+        },
+        "read": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "apiGroups": {"$ref": "#/$defs/strings"},
+            "verbs": {"$ref": "#/$defs/strings"}
+          }
+        },
+        "extraRules": {"type": "array", "items": {"$ref": "#/$defs/rule"}}
+      }
+    },
+    "impersonatedGroups": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "groupPrefix": {"$ref": "#/$defs/groupPrefix"},
+        "adminGroups": {"$ref": "#/$defs/groups"},
+        "viewerGroups": {"$ref": "#/$defs/groups"},
+        "clusterBindings": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["group", "clusterRole"],
+            "properties": {
+              "group": {"type": "string", "minLength": 1},
+              "clusterRole": {"type": "string", "minLength": 1}
+            }
+          }
+        },
+        "namespaceBindings": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["group", "namespace", "role"],
+            "properties": {
+              "group": {"type": "string", "minLength": 1},
+              "namespace": {"type": "string", "minLength": 1, "maxLength": 63},
+              "role": {"type": "string", "minLength": 1},
+              "createNamespace": {"type": "boolean"}
+            }
+          }
+        },
+        "capabilities": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["group", "name", "rules"],
+            "properties": {
+              "group": {"type": "string", "minLength": 1},
+              "name": {"type": "string", "minLength": 1},
+              "rules": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/rule"}}
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "strings": {"type": "array", "items": {"type": "string"}},
+    "groupPrefix": {
+      "type": "string",
+      "not": {"pattern": "^system:"},
+      "description": "Prefix Server puts on impersonated groups; empty = none. system: is reserved by Kubernetes."
+    },
+    "groups": {"type": ["array", "null"], "items": {"type": "string", "minLength": 1}},
+    "rule": {
+      "type": "object",
+      "required": ["apiGroups", "resources", "verbs"],
+      "properties": {
+        "apiGroups": {"$ref": "#/$defs/strings"},
+        "resources": {"$ref": "#/$defs/strings"},
+        "resourceNames": {"$ref": "#/$defs/strings"},
+        "verbs": {"$ref": "#/$defs/strings", "minItems": 1}
+      }
+    }
+  }
+}

@@ -1,0 +1,57 @@
+{{- /*
+monitoring.yaml: the agent's optional PodMonitor (Prometheus Operator) and
+NetworkPolicy for its metrics port. Both off by default and rendered only with
+metrics.enabled. The NetworkPolicy isolates the agent's pod for ingress: the
+metrics port from metrics.networkPolicy.allowFrom only, the readiness port from
+anywhere (the kubelet probes it). The agent only dials out, so nothing else
+reaches the pod.
+*/ -}}
+{{- if include "vorp-agent.metricsEnabled" . }}
+{{- $podMonitor := dig "podMonitor" dict .Values.metrics }}
+{{- $policy := dig "networkPolicy" dict .Values.metrics }}
+{{- if $podMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ include "vorp-agent.fullname" . }}
+  labels:
+    {{- include "vorp-agent.labels" . | nindent 4 }}
+    {{- with $podMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "vorp-agent.selectorLabels" . | nindent 6 }}
+  podMetricsEndpoints:
+  - port: metrics
+    path: /metrics
+    interval: {{ $podMonitor.interval | default "30s" }}
+{{- end }}
+{{- if $policy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "vorp-agent.fullname" . }}-metrics
+  labels:
+    {{- include "vorp-agent.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "vorp-agent.selectorLabels" . | nindent 6 }}
+  policyTypes:
+  - Ingress
+  ingress:
+  - ports:
+    - protocol: TCP
+      port: {{ .Values.agent.tunnel.healthPort }}
+  {{- with $policy.allowFrom }}
+  - from:
+    {{- toYaml . | nindent 4 }}
+    ports:
+    - protocol: TCP
+      port: {{ include "vorp-agent.metricsPort" $ }}
+  {{- end }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,80 @@
+{
+  "$comment": "How each variable of the Admins area (Global variables tab) is set through the hub chart. keys: chart keys in priority order, the first set one wins; [] means the chart does not set it. chartDefault: what the chart renders by default, null when it leaves Scout's default. conditional: the key is rendered only under a condition, so no chart default is shown; condition, when set, names it for the admin after \"applies\". A test keeps this file in step with the chart and Scout.",
+  "variables": {
+    "SCOUT_ACCESS_SCOPE_MAX_NAMESPACES": {"keys": ["scout.accessScope.maxNamespaces"], "chartDefault": null, "conditional": true},
+    "SCOUT_ACCESS_SCOPE_MAX_CANDIDATES": {"keys": ["scout.accessScope.maxCandidates"], "chartDefault": null, "conditional": true},
+    "SCOUT_ACCESS_SCOPE_REFRESH_TTL": {"keys": ["scout.accessScope.refreshTTL"], "chartDefault": null, "conditional": true},
+    "SCOUT_INFORMER_IDENTITY": {"keys": ["scout.config.informerIdentity"], "chartDefault": "relevant", "conditional": false},
+
+    "SCOUT_ADMIN_GROUPS": {"keys": ["scout.config.adminGroups"], "chartDefault": null, "conditional": false},
+    "SCOUT_VIEWER_GROUPS": {"keys": ["scout.config.viewerGroups"], "chartDefault": "", "conditional": false},
+    "SCOUT_IMPERSONATE_GROUP_PREFIX": {"keys": ["scout.config.impersonateGroupPrefix"], "chartDefault": "vorpilot:", "conditional": false},
+    "SCOUT_OIDC_GROUPS_CLAIM": {"keys": ["idp.<provider>.groupsClaim", "scout.config.oidc.groupsClaim"], "chartDefault": "groups", "conditional": false},
+    "SCOUT_OIDC_EMAIL_CLAIM": {"keys": ["idp.<provider>.emailClaim", "scout.config.oidc.emailClaim"], "chartDefault": "email", "conditional": false},
+    "SCOUT_SESSION_TTL": {"keys": ["scout.config.sessionTTL"], "chartDefault": "15m", "conditional": false},
+    "SCOUT_AUTH_CONCURRENCY_LIMIT": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_AUTH_SINGLE_TIMEOUT": {"keys": [], "chartDefault": null, "conditional": false},
+
+    "SCOUT_INFORMER_TTL": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_INFORMER_OBJECT_TTL": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_INFORMER_COMPACT_CACHE": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_AGGREGATOR_TTL": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_CLIENT_MAX_PER_CLUSTER": {"keys": [], "chartDefault": null, "conditional": false},
+
+    "SCOUT_SUBSCRIPTION_BUFFER_SIZE": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_SUBSCRIPTION_EVENT_BUFFER_SIZE": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_SUBSCRIPTION_REPAIR_INTERVAL": {"keys": ["scout.config.subscriptionRepairInterval"], "chartDefault": "5m", "conditional": false},
+    "SCOUT_BULK_SYNC_CHUNK_SIZE": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_BULK_SYNC_MAX_CHUNKS": {"keys": [], "chartDefault": null, "conditional": false},
+
+    "SCOUT_CLUSTER_VALIDATION_INTERVAL": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_CLUSTER_VALIDATION_TIMEOUT": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_DISCOVERY_TIMEOUT": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_BULK_ACTION_WORKERS": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_BULK_ACTION_QPS": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_BULK_ACTION_BURST": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_CATALOG_HEALTH_CONNECTED_INTERVAL": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_CATALOG_HEALTH_INTERVAL": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_CATALOG_HEALTH_UNHEALTHY_AFTER": {"keys": [], "chartDefault": null, "conditional": false},
+
+    "SCOUT_AGENT_ENROLLMENT_ENABLED": {"keys": ["agents.enabled"], "chartDefault": null, "conditional": true, "condition": "on VorPilot Server only"},
+    "SCOUT_AGENT_ACCESS_WATCH_GRACE": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_AGENT_TUNNEL_CONNECT_TIMEOUT": {"keys": ["agents.gateway.tunnel.connectTimeout"], "chartDefault": null, "conditional": true, "condition": "with agents.enabled: true"},
+
+    "SCOUT_PF_MAX_SESSIONS_PER_OWNER": {"keys": ["scout.portForward.limits.maxSessionsPerOwner"], "chartDefault": null, "conditional": true, "condition": "with scout.portForward.enabled: true, on VorPilot Server only"},
+    "SCOUT_PF_MAX_REMOTE_SESSIONS": {"keys": ["scout.portForward.limits.maxRemoteSessions"], "chartDefault": null, "conditional": true, "condition": "with scout.portForward.enabled: true, on VorPilot Server only"},
+    "SCOUT_PF_MAX_CONNECTIONS_PER_SESSION": {"keys": ["scout.portForward.limits.maxConnectionsPerSession"], "chartDefault": null, "conditional": true, "condition": "with scout.portForward.enabled: true, on VorPilot Server only"},
+    "SCOUT_UPLOAD_MAX_SESSIONS": {"keys": [], "chartDefault": null, "conditional": false},
+
+    "SCOUT_HELM_OPERATION_TIMEOUT": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_HELM_SOURCE_TIMEOUT": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_HELM_INDEX_TTL": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_HELM_SOURCE_ERROR_TTL": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_HELM_INDEX_CACHE_MIB": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_HELM_MAX_INDEX_MIB": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_HELM_MAX_CHART_MIB": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_HELM_SOURCE_CONCURRENCY": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_HELM_MAX_REDIRECTS": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_HELM_CREDENTIALS_TTL": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_HELM_ARTIFACT_HUB": {"keys": ["scout.artifactHub.enabled"], "chartDefault": "false", "conditional": false},
+    "SCOUT_HELM_ADMIN_ALLOW_INTERNAL": {"keys": ["scout.helmSourcesAdmin.allowInternal"], "chartDefault": "false", "conditional": false},
+
+    "SCOUT_KUBE_ACCESS_MAX_REQUESTS_PER_USER": {"keys": ["scout.kubeAccess.limits.requestsPerUser"], "chartDefault": null, "conditional": true, "condition": "with scout.kubeAccess.enabled: true, on VorPilot Server only"},
+    "SCOUT_KUBE_ACCESS_MAX_STREAMS_PER_USER": {"keys": ["scout.kubeAccess.limits.streamsPerUser"], "chartDefault": null, "conditional": true, "condition": "with scout.kubeAccess.enabled: true, on VorPilot Server only"},
+    "SCOUT_KUBE_ACCESS_MAX_STREAMS": {"keys": ["scout.kubeAccess.limits.streams"], "chartDefault": null, "conditional": true, "condition": "with scout.kubeAccess.enabled: true, on VorPilot Server only"},
+    "SCOUT_USER_GROUPS_ENABLED": {"keys": ["scout.userGroups.enabled"], "chartDefault": null, "conditional": true, "condition": "on VorPilot Server only"},
+    "SCOUT_USER_GROUPS_SYNC_TIMEOUT": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_USER_GROUPS_STATUS_RESYNC": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_USER_GROUPS_WRITE_TIMEOUT": {"keys": [], "chartDefault": null, "conditional": false},
+
+    "SCOUT_UPDATE_CHECK": {"keys": ["scout.config.updateCheck"], "chartDefault": "true", "conditional": false},
+
+    "SCOUT_LOG_LEVEL": {"keys": ["scout.config.logLevel"], "chartDefault": "INFO", "conditional": false},
+    "SCOUT_LOG_FORMAT": {"keys": ["scout.config.logFormat"], "chartDefault": "json", "conditional": false},
+    "SCOUT_METRICS_ENABLED": {"keys": [], "chartDefault": null, "conditional": false},
+    "SCOUT_METRICS_PORT": {"keys": ["scout.metrics.port"], "chartDefault": null, "conditional": true, "condition": "with scout.metrics.enabled: true"},
+    "SCOUT_PERF_DETAIL": {"keys": ["scout.metrics.perfDetail"], "chartDefault": null, "conditional": true},
+    "SCOUT_ACCESS_LOG": {"keys": ["scout.accessLog.enabled"], "chartDefault": "true", "conditional": false},
+    "SCOUT_CLUSTER_SIZE_INTERVAL": {"keys": ["scout.metrics.clusterSizeInterval"], "chartDefault": null, "conditional": true}
+  }
+}

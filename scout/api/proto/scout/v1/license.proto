@@ -1,0 +1,139 @@
+syntax = "proto3";
+
+package scout.v1;
+
+option go_package = "vortilis.com/vorpilot/internal/enterprise/gen/go/scout/v1;sescoutv1";
+
+// ===================================================================
+// LicenseService - License lifecycle management
+// ===================================================================
+// A hub works without a license for up to 10 people at a time (state
+// "free"); a license raises the limit. The methods that change it are
+// for administrators, checked by the server, and run on the leader. GetStatus
+// is informational and open to every signed-in user.
+//
+// Do not reuse the names RequestTrial and ExtendTrial: earlier versions had them,
+// and an old browser tab may still call one.
+
+service LicenseService {
+  // Activate binds a license key to this hub at the licensing platform and
+  // stores the certificate it answers with. A refusal of the platform is a
+  // response with success = false and its wording, not an error.
+  // Errors: PermissionDenied (not an admin), InvalidArgument (no key),
+  // FailedPrecondition (the hub cannot be identified).
+  rpc Activate(ActivateRequest) returns (ActivateResponse);
+
+  // Deactivate frees the key's hub at the licensing platform and removes the
+  // license here: the hub goes on working on the free seats. An air-gapped
+  // license is only removed here: the platform is not asked about it.
+  // Errors, the license stays with each: PermissionDenied (not an admin),
+  // Unavailable (the platform did not free it), FailedPrecondition (the hub
+  // cannot be identified), Internal (the license Secret could not be deleted).
+  rpc Deactivate(DeactivateRequest) returns (DeactivateResponse);
+
+  // GetStatus returns current license state (polling-based, no streaming).
+  // For anyone but an administrator hwid, order_id, license_key and
+  // customer_email are empty. The hub's own ID is not a secret: the diagnostics
+  // (MetaService.SyncDiagnostics) carry it for everyone who signs in.
+  rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
+
+  // RequestFreeKey gets this hub's free key (99 users) from the licensing
+  // platform and installs it like Activate does. It sends the hub's ID and
+  // version and the version of the License Key Terms, nothing else, and only when
+  // an administrator asks. A hub that still holds a key not in force first asks
+  // about that key, as the periodic check does.
+  // Errors: PermissionDenied (not an admin), InvalidArgument (no terms version),
+  // AlreadyExists (a license is in force and not past its end),
+  // FailedPrecondition (the platform refused, its wording in the message; or
+  // the hub cannot be identified), Unavailable (no answer from the platform),
+  // Internal (the key was issued but could not be stored).
+  rpc RequestFreeKey(RequestFreeKeyRequest) returns (RequestFreeKeyResponse);
+
+  // ImportLicense installs an air-gapped license file — the .lic issued for
+  // this hub's HWID — so it does not have to be put into the
+  // scout-license Secret by hand. Server only, admin only. The file is verified before
+  // anything is written: signature, an air-gapped server plan, this hub's HWID, not
+  // over for more than 14 days. Then it is stored in the scout-license Secret, which the watcher reloads.
+  // Errors: Unimplemented (Desktop), PermissionDenied (not an admin), InvalidArgument
+  // (not a license file / too large), FailedPrecondition (online license, not for Server,
+  // another hub, over), Unavailable (cluster HWID unreadable).
+  rpc ImportLicense(ImportLicenseRequest) returns (ImportLicenseResponse);
+}
+
+message ImportLicenseRequest {
+  // Contents of the license file as downloaded (PEM text).
+  bytes license_file = 1;
+}
+
+message ImportLicenseResponse {
+  bool success = 1;
+  // License state after the import; it settles once the Secret watcher reloads.
+  LicenseStatus status = 2;
+}
+
+message ActivateRequest {
+  // License key entered by the administrator
+  string license_key = 1;
+}
+
+message ActivateResponse {
+  bool success = 1;
+  string error_message = 2;
+
+  // License state after activation (same structure as GetStatusResponse)
+  LicenseStatus status = 3;
+}
+
+message DeactivateRequest {}
+
+message DeactivateResponse {
+  bool success = 1;
+  string error_message = 2;
+}
+
+message GetStatusRequest {}
+
+message GetStatusResponse {
+  LicenseStatus status = 1;
+}
+
+message RequestFreeKeyRequest {
+  // Version of the License Key Terms the administrator accepted by asking, e.g. "3.0".
+  string terms_version = 1;
+}
+
+message RequestFreeKeyResponse {
+  // License state with the new key.
+  LicenseStatus status = 1;
+}
+
+// LicenseStatus is the license of this hub.
+//
+// In state "free" the other fields describe the license that is not in force,
+// if the hub has one: its key, plan and end, and in status_message why. They are
+// empty when no license was ever entered.
+message LicenseStatus {
+  string state = 1;              // "active", "expiring-soon", "expired" (ended, in force for 14 days more), "free", "no-license" (licensing is off)
+  string plan = 2;               // "none", "server-std", "server-pro", "server-beta"
+  string provider = 3;           // "polar", ""
+  string mode = 5;              // "standalone"
+  string expiry = 7;             // RFC3339
+  int32 days_until_expiry = 8;
+  int32 grace_days_remaining = 9;
+  string hwid = 10;              // the HWID an air-gapped license was issued for; empty for a key
+  string order_id = 11;
+  string license_key = 12;       // masked: its first 10 and last 3 characters
+  string customer_email = 13;
+  string last_validated = 14;    // RFC3339 (last successful online validation)
+  bool is_airgapped = 15;
+  // Why the license is not in force: the licensing platform's own wording when it
+  // refused the license, or the hub's when the license could not be read, checked
+  // or confirmed. Empty when there is nothing to explain.
+  //
+  // NOT a taxonomy of reasons: a background check has no other channel to the
+  // administrator, and the wording is already written for them.
+  string status_message = 17;
+
+  reserved 4, 6, 16;             // used by earlier versions
+  reserved "type", "extended";
+}

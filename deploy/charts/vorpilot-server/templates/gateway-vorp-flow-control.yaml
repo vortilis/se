@@ -1,0 +1,113 @@
+{{- /*
+HTTP/2 flow control and client keepalive of the UI/PF listener, and flow
+control of its route to the internal Envoy. Both listener settings live in one
+ClientTrafficPolicy, rendered when either is on: a second policy on the same
+section would be Conflicted.
+
+Keepalive (gateway.clientKeepalive): HTTP/2 PING toward browsers and the
+port-forward helper. TCP keepalive never fires while unacknowledged data is
+queued, so without it a client that vanishes mid-stall keeps its streams, and
+the Scout PF slot behind an AttachPortForward, until Linux stops
+retransmitting (~15 min).
+
+Envoy Gateway's defaults follow Envoy's edge guidance: 64Ki per stream, 1Mi
+per connection, 32Ki connection buffer. One stream moves at most window per
+round trip, and a port-forward session carries all its connections in one
+stream, as every file-upload call carries its chunk: a session could not pass
+~2 MiB/s at 30 ms, and parallel connections did not add up. The client policy
+sets the windows the proxy advertises to browsers and the port-forward helper;
+its connection limit and idle timeout bound what idle connections can hold —
+the limit alone would let idle connections lock new clients out. The backend
+policy sets the windows and buffer toward the internal Envoy, so the proxy
+stops pausing its reads every 64Ki.
+
+With flowControl on, the client policy also drops request headers whose name has an underscore
+(Envoy Gateway's own default refuses the whole request), as the internal Envoy
+does: a client behind a proxy that adds such headers keeps working, and none
+reaches the hub.
+
+Precedence: a ClientTrafficPolicy on a listener section replaces one on the
+whole Gateway for that section, and a second one on the same section is
+Conflicted; the backend policy merges into a BackendTrafficPolicy on the
+Gateway (mergeType). Operators with their own policy on vorp-https turn both
+off (gateway.flowControl.enabled, gateway.clientKeepalive.enabled) and set the
+windows, the keepalive and the underscore action there.
+
+The keys are read with dig so releases upgraded with --reuse-values, which
+carry no flowControl block, render the documented defaults. Every quantity is
+checked against Envoy's range: Envoy Gateway rejects a policy with one value
+out of range as a whole. Envoy Gateway only: other controllers configure flow
+control and keepalive their own way.
+*/ -}}
+{{- $flow := default dict .Values.gateway.flowControl }}
+{{- $flowOn := and (eq (include "vorp.envoyGatewayEnabled" .) "true") (dig "enabled" true $flow) }}
+{{- $keepalive := include "vorp.clientKeepalive" . | fromYaml }}
+{{- $client := dig "client" (dict) $flow }}
+{{- $backend := dig "backend" (dict) $flow }}
+{{- if or $flowOn $keepalive }}
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: vorp-gateway-traffic
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: vorp-gateway
+    sectionName: vorp-https
+  {{- if $flowOn }}
+  headers:
+    withUnderscoresAction: DropHeader
+  {{- end }}
+  http2:
+    {{- if $flowOn }}
+    initialStreamWindowSize: {{ include "vorp.flowControlQuantity" (list "gateway.flowControl.client.streamWindow" (dig "streamWindow" "1Mi" $client) "window") | quote }}
+    initialConnectionWindowSize: {{ include "vorp.flowControlQuantity" (list "gateway.flowControl.client.connectionWindow" (dig "connectionWindow" "4Mi" $client) "window") | quote }}
+    {{- end }}
+    {{- with $keepalive }}
+    connectionKeepalive:
+      interval: {{ .interval | quote }}
+      timeout: {{ .timeout | quote }}
+    {{- end }}
+  {{- if $flowOn }}
+  connection:
+    bufferLimit: {{ include "vorp.flowControlQuantity" (list "gateway.flowControl.client.bufferLimit" (dig "bufferLimit" "1Mi" $client) "buffer") | quote }}
+    {{- with dig "connectionLimit" 8192 $client }}
+    connectionLimit:
+      value: {{ int . }}
+    {{- end }}
+  timeout:
+    http:
+      idleTimeout: {{ dig "idleTimeout" "5m" $client | quote }}
+      {{- if eq (include "vorp.kubeAccessEnabled" .) "true" }}
+      # kubectl streams (logs -f, exec, port-forward) may stay silent longer
+      # than Envoy Gateway's 5m stream idle default; UI streams carry their own
+      # heartbeats and are not affected.
+      streamIdleTimeout: {{ include "vorp.kubeAccess" (list . "streamIdleTimeout" "1h") | quote }}
+      {{- end }}
+  {{- end }}
+{{- end }}
+{{- if $flowOn }}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: vorp-gateway-backend
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: vorp-route
+  mergeType: StrategicMerge
+  http2:
+    initialStreamWindowSize: {{ include "vorp.flowControlQuantity" (list "gateway.flowControl.backend.streamWindow" (dig "streamWindow" "1Mi" $backend) "window") | quote }}
+    initialConnectionWindowSize: {{ include "vorp.flowControlQuantity" (list "gateway.flowControl.backend.connectionWindow" (dig "connectionWindow" "16Mi" $backend) "window") | quote }}
+  connection:
+    bufferLimit: {{ include "vorp.flowControlQuantity" (list "gateway.flowControl.backend.bufferLimit" (dig "bufferLimit" "1Mi" $backend) "buffer") | quote }}
+{{- end }}

@@ -1,0 +1,21 @@
+{{- /* Every agent holds a tunnel to every tunnel-gateway replica, so a
+voluntary disruption such as a node drain or a VPA eviction may take them down
+one at a time and the others keep serving dials. maxUnavailable never blocks a
+drain outright; AlwaysAllow lets it evict replicas that are not Ready (see
+scout-pdb.yaml). A single replica gets no budget: there is nothing to keep. */ -}}
+{{- if and (eq (include "vorp.agentsEnabled" .) "true") (gt (int .Values.agents.gateway.replicas) 1) }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: scout-tunnel-gateway
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-tunnel-gateway
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      app: scout-tunnel-gateway
+{{- end }}

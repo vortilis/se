@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+    <meta name="color-scheme" content="dark light"/>
+    <link rel="icon" type="image/png" href="/favicon.png"/>
+    <title>Approve kubectl access · VorPilot</title>
+    <!--
+      The approval page of the one-command kubectl setup: a third entry of the
+      web build, without the app. Self-contained styles, as on the renewal page.
+    -->
+    <style>
+        :root { --bg: #ffffff; --fg: #1e1e1e; --muted: #6b6b6b; --accent: #2563eb; --ok: #15803d; --warn: #b45309; --line: #d4d4d4; }
+        @media (prefers-color-scheme: dark) {
+            :root { --bg: #1e1e1e; --fg: #ececec; --muted: #9a9a9a; --accent: #60a5fa; --ok: #4ade80; --warn: #fbbf24; --line: #3a3a3a; }
+        }
+        /* Any display set below would win over the browser's own rule for hidden. */
+        [hidden] { display: none !important; }
+        body {
+            margin: 0;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: var(--bg);
+            color: var(--fg);
+            font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+        }
+        main { max-width: 30rem; padding: 2rem 1rem; }
+        h1 { font-size: 1.25rem; margin: 0 0 0.5rem; }
+        h1.done::before { content: "✓ "; color: var(--ok); }
+        p { overflow-wrap: anywhere; margin: 0 0 1rem; color: var(--muted); }
+        #code { font: 600 1.75rem/1.2 ui-monospace, Menlo, Consolas, monospace; letter-spacing: 0.1em; margin: 0 0 1rem; color: var(--fg); }
+        #warning { color: var(--warn); }
+        button { font: inherit; padding: 0.45rem 1rem; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: var(--fg); cursor: pointer; }
+        /* One blue in both themes: white is not readable on the dark theme's accent. */
+        button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+        button:disabled { opacity: 0.6; cursor: default; }
+        #actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem; }
+        #who strong { color: var(--fg); }
+        a { color: var(--accent); }
+    </style>
+</head>
+<body>
+<main>
+    <h1 id="title">Approve kubectl access</h1>
+    <p id="detail"></p>
+    <div id="code"></div>
+    <p id="warning">Compare this code with the one in your terminal. Approve only if you ran the VorPilot kubectl setup yourself just now: a link sent to you by someone else would give them kubectl access as you.</p>
+    <p id="who" hidden>Signed in as <strong id="user"></strong></p>
+    <div id="actions">
+        <button id="approve" class="primary" disabled>Approve</button>
+        <button id="switch" hidden>Sign in as another user</button>
+        <button id="cancel">Cancel</button>
+    </div>
+    <p id="hint" hidden>You are signed in as the same user again: your sign-in provider kept its own session. Sign out at the provider, or open the link from the terminal in a private window.</p>
+    <a id="link" hidden></a>
+</main>
+<script type="module" src="./kubectl-approve/main.ts"></script>
+</body>
+</html>

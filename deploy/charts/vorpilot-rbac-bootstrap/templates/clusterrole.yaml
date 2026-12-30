@@ -1,0 +1,93 @@
+{{- if include "vorp-rbac-bootstrap.createServiceAccount" . }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "vorp-rbac-bootstrap.saName" . }}
+  labels:
+    {{- include "vorp-rbac-bootstrap.labels" . | nindent 4 }}
+rules:
+{{- /* Server CE impersonates nothing: with this right the token in
+       the CE hub's kubeconfig could act as any user or group, system:masters
+       included. */}}
+{{- if not (include "vorp-rbac-bootstrap.ce" .) }}
+- apiGroups:
+  {{- range .Values.rbac.impersonate.apiGroups }}
+  - {{ . | quote }}
+  {{- end }}
+  resources:
+  {{- range .Values.rbac.impersonate.resources }}
+  - {{ . }}
+  {{- end }}
+  verbs:
+  - impersonate
+{{- end }}
+{{- /* Empty apiGroups leaves the wide read out: an installation narrowing
+       Server's own reads lists them in extraRules instead. In Server CE
+       these are the rights of every signed-in user, and "*" of the core group
+       would read more than resources: Secrets, and with them `get` of pods/exec,
+       pods/portforward and the node, pod and service proxies, each of which
+       acts. So there the core group is read by name, and "*" for a group, which
+       takes in the core one, is refused. */}}
+{{- $readGroups := .Values.rbac.read.apiGroups | default list }}
+{{- $ce := include "vorp-rbac-bootstrap.ce" . }}
+{{- if and $ce (has "*" $readGroups) }}
+{{- fail "rbac.read.apiGroups must name its groups with ce=true: \"*\" would give every signed-in user the Secrets and exec into every pod" }}
+{{- end }}
+{{- if and $ce (has "" $readGroups) }}
+{{- $readGroups = without $readGroups "" }}
+- apiGroups:
+  - ""
+  resources:
+  - configmaps
+  - endpoints
+  - events
+  - limitranges
+  - namespaces
+  - nodes
+  - persistentvolumeclaims
+  - persistentvolumes
+  - pods
+  - pods/log
+  - podtemplates
+  - replicationcontrollers
+  - resourcequotas
+  - serviceaccounts
+  - services
+  verbs:
+  {{- range .Values.rbac.read.verbs }}
+  - {{ . }}
+  {{- end }}
+{{- end }}
+{{- if $readGroups }}
+- apiGroups:
+  {{- range $readGroups }}
+  - {{ . | quote }}
+  {{- end }}
+  resources:
+  - "*"
+  verbs:
+  {{- range .Values.rbac.read.verbs }}
+  - {{ . }}
+  {{- end }}
+{{- end }}
+{{- range .Values.rbac.extraRules }}
+- apiGroups:
+  {{- range .apiGroups }}
+  - {{ . | quote }}
+  {{- end }}
+  resources:
+  {{- range .resources }}
+  - {{ . | quote }}
+  {{- end }}
+  {{- with .resourceNames }}
+  resourceNames:
+  {{- range . }}
+  - {{ . | quote }}
+  {{- end }}
+  {{- end }}
+  verbs:
+  {{- range .verbs }}
+  - {{ . }}
+  {{- end }}
+{{- end }}
+{{- end }}

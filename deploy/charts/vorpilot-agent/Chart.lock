@@ -1,0 +1,6 @@
+dependencies:
+- name: vorpilot-rbac-bootstrap
+  repository: file://../vorpilot-rbac-bootstrap
+  version: 0.0.0-dev
+digest: sha256:fbb3207abf468d7a09a525c013b658a705f913ea0bbe465251c009859e33fa3b
+generated: "2026-10-04T14:29:56.812301+02:00"

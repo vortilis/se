@@ -1,0 +1,231 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["image", "gateway", "enrollment", "agent", "resources"],
+  "properties": {
+    "replicas": {"type": "integer", "minimum": 1, "description": "Agent instances of this installation; each counts against the hub gateway limits."},
+    "imagePullSecrets": {
+      "description": "Pull Secrets of the agent's pod, in its namespace: each a Secret name or {name: <Secret>}.",
+      "type": ["array", "null"],
+      "maxItems": 8,
+      "items": {
+        "oneOf": [
+          {"type": "string", "minLength": 1, "maxLength": 253, "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"},
+          {"type": "object", "required": ["name"], "additionalProperties": false,
+           "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 253, "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"}}}
+        ]
+      }
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "tag", "digest", "pullPolicy"],
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "tag": {"type": "string", "description": "Empty: the chart's appVersion."},
+        "digest": {"type": "string", "pattern": "^(|sha256:[a-f0-9]{64})$"},
+        "pullPolicy": {"enum": ["Always", "IfNotPresent", "Never"]}
+      }
+    },
+    "gateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["keepaliveTime"],
+      "$comment": "host/tunnelHost are checked by the chart, so an older release with the removed keys gets the migration hint instead of a schema error; port/tunnelPort/caBundleBase64 default in the templates, because helm upgrade --reuse-values does not merge new chart defaults.",
+      "properties": {
+        "host": {"type": "string", "maxLength": 253, "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$", "description": "Control endpoint host; also its TLS server name. Empty is refused by the chart with a message."},
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "keepaliveTime": {"type": "string", "minLength": 2, "pattern": "^([0-9]{1,8}h)?([0-9]{1,8}m)?([0-9]{1,8}s)?$", "description": "Whole-unit Go duration; the chart enforces the 5m–24h range."},
+        "tunnelHost": {"type": "string", "maxLength": 253, "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$", "description": "Tunnel endpoint host; also its TLS server name. Empty is refused by the chart with a message."},
+        "tunnelPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "caBundleBase64": {"type": "string", "pattern": "^[A-Za-z0-9+/]*={0,2}$", "description": "Base64 of the agent CA PEM, as the one-command install sets it. Exactly one of caBundleBase64 and caBundle may be set; the chart refuses both."},
+        "caBundle": {"type": "string", "description": "The agent CA PEM. Exactly one of caBundle and caBundleBase64 may be set."},
+        "address": {"type": ["string", "null"], "description": "Removed; the chart fails with a migration hint."},
+        "serverName": {"type": ["string", "null"], "description": "Removed; the chart fails with a migration hint."},
+        "tunnelAddress": {"type": ["string", "null"], "description": "Removed; the chart fails with a migration hint."},
+        "tunnelServerName": {"type": ["string", "null"], "description": "Removed; the chart fails with a migration hint."}
+      }
+    },
+    "enrollment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["existingSecretName", "token"],
+      "properties": {
+        "existingSecretName": {"type": "string"},
+        "token": {"type": "string"}
+      }
+    },
+    "routing": {"type": "null", "description": "Removed: the agent reaches its own Kubernetes API through the in-cluster service. Accepted only as null, so an older release upgrades with --set routing=null."},
+    "agent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["displayName", "identitySecretName", "accessServiceAccountName", "tokenTtl", "tokenRefreshBefore", "rpcTimeout", "retryInitialDelay", "retryMaxDelay", "kubernetesTlsServerName", "maxMessageBytes", "tunnel"],
+      "properties": {
+        "displayName": {"type": "string", "maxLength": 253},
+        "identitySecretName": {"type": "string", "minLength": 1, "maxLength": 253},
+        "accessServiceAccountName": {"type": "string", "minLength": 1, "maxLength": 253},
+        "tokenAudience": {"type": "string", "description": "Ignored: the access token carries the API server's default audience. Kept so that releases upgraded with --reuse-values still validate."},
+        "tokenTtl": {"type": "string", "minLength": 2, "description": "Kubernetes service-account token lifetime; Scout accepts whole seconds from 10m through 24h."},
+        "tokenRefreshBefore": {"type": "string", "minLength": 2},
+        "certificateRenewBefore": {"type": "string", "description": "Ignored: the hub sets the renewal time. Kept so that releases upgraded with --reuse-values still validate."},
+        "rpcTimeout": {"type": "string", "minLength": 2},
+        "retryInitialDelay": {"type": "string", "minLength": 2},
+        "retryMaxDelay": {"type": "string", "minLength": 2},
+        "kubernetesTlsServerName": {"type": "string", "minLength": 1},
+        "maxMessageBytes": {"type": "integer", "minimum": 65536, "maximum": 4194304},
+        "writerLease": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": {"type": "string", "maxLength": 253, "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"},
+            "duration": {"type": "string", "pattern": "^[1-9][0-9]*(s|m)$", "description": "Whole seconds or minutes: client-go stores the Lease duration in seconds. Single-unit form, e.g. 90s, not 1m30s."},
+            "renewDeadline": {"type": "string", "pattern": "^[1-9][0-9]*(ms|s|m)$", "description": "Single-unit form, e.g. 1500ms or 10s."},
+            "retryPeriod": {"type": "string", "pattern": "^[1-9][0-9]*(ms|s|m)$", "description": "Single-unit form, e.g. 500ms or 2s."},
+            "stepDownAfter": {"type": "string", "pattern": "^[1-9][0-9]*(s|m)$", "description": "Scout accepts retryMaxDelay through 1h."}
+          }
+        },
+        "renewalSwitchSpread": {"type": "string", "pattern": "^[0-9]+(s|m)$", "description": "0s through 60m; 0s adopts a renewed certificate at once."},
+        "tunnel": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "healthPort"],
+          "$comment": "keepaliveTime, shutdownTimeout and maxStreams default in the templates. Keys of the former ANP tunnel are accepted only as null, so a value a release set itself can be dropped with --set agent.tunnel.<key>=null; any other value is refused.",
+          "properties": {
+            "enabled": {"const": true},
+            "healthPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+            "adminPort": {"type": "null", "description": "Removed."},
+            "profilingEnabled": {"type": "null", "description": "Removed."},
+            "syncInterval": {"type": "null", "description": "Removed."},
+            "probeInterval": {"type": "null", "description": "Removed."},
+            "syncIntervalCap": {"type": "null", "description": "Removed."},
+            "channelSize": {"type": "null", "description": "Removed."},
+            "logVerbosity": {"type": "null", "description": "Removed."},
+            "keepaliveTime": {"type": "string", "minLength": 2, "pattern": "^([0-9]{1,8}h)?([0-9]{1,8}m)?([0-9]{1,8}s)?$", "description": "Whole-unit Go duration; the chart enforces the 20s–1h range."},
+            "shutdownTimeout": {"type": "string", "minLength": 2, "pattern": "^([0-9]{1,8}h)?([0-9]{1,8}m)?([0-9]{1,8}s)?$", "description": "Whole-unit Go duration; the chart enforces the 1s–10m range. The Pod's termination grace is 15s more."},
+            "maxStreams": {"type": "integer", "minimum": 1, "maximum": 65536}
+          }
+        }
+      }
+    },
+    "resources": {"type": "object"},
+    "acceptanceFixture": {"type": ["object", "null"], "description": "Ignored: releases upgraded with --reuse-values from version 0.20 or older carry it."},
+    "podAnnotations": {"type": "object"},
+    "nodeSelector": {"type": "object"},
+    "tolerations": {"type": "array"},
+    "affinity": {"type": "object"},
+    "logLevel": {"type": "string", "enum": ["DEBUG", "INFO", "WARN", "ERROR"]},
+    "logFormat": {"type": "string", "enum": ["json", "text", "colored"]},
+    "priorityClassName": {"type": "string", "maxLength": 253},
+    "priorityClass": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": {"type": "boolean"},
+        "name": {"type": "string", "maxLength": 253, "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"},
+        "value": {"type": "integer", "minimum": 1, "maximum": 1000000000, "description": "User classes may not exceed 1000000000; the system classes sit above."}
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "podAnnotations": {"type": "boolean"},
+        "podMonitor": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "interval": {"type": "string", "pattern": "^([0-9]+(ms|s|m|h))+$"},
+            "labels": {"type": "object", "additionalProperties": {"type": "string"}}
+          }
+        },
+        "networkPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "allowFrom": {"type": "array", "items": {"type": "object"}}
+          }
+        }
+      }
+    },
+    "metricsStore": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "namespaces": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
+          "uniqueItems": true
+        }
+      }
+    },
+    "rbacBootstrap": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "serviceAccount": {
+          "type": "object",
+          "properties": {"create": {"type": "boolean"}}
+        },
+        "legacyToken": {"type": "boolean"},
+        "impersonatedGroups": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "groupPrefix": {
+              "type": "string",
+              "not": {"pattern": "^system:"},
+              "description": "The hub's prefix on impersonated groups; empty = none. system: is reserved by Kubernetes."
+            },
+            "adminGroups": {"type": ["array", "null"], "items": {"type": "string", "minLength": 1}},
+            "viewerGroups": {"type": ["array", "null"], "items": {"type": "string", "minLength": 1}},
+            "clusterBindings": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["group", "clusterRole"],
+                "properties": {
+                  "group": {"type": "string", "minLength": 1},
+                  "clusterRole": {"type": "string", "minLength": 1}
+                }
+              }
+            },
+            "namespaceBindings": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["group", "namespace", "role"],
+                "properties": {
+                  "group": {"type": "string", "minLength": 1},
+                  "namespace": {"type": "string", "minLength": 1},
+                  "role": {"type": "string", "minLength": 1},
+                  "createNamespace": {"type": "boolean"}
+                }
+              }
+            },
+            "capabilities": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["group", "name", "rules"],
+                "properties": {
+                  "group": {"type": "string", "minLength": 1},
+                  "name": {"type": "string", "minLength": 1},
+                  "rules": {"type": "array", "minItems": 1, "items": {"type": "object"}}
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

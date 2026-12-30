@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+    <meta name="color-scheme" content="dark light"/>
+    <link rel="icon" type="image/png" href="/favicon.png"/>
+    <title>Renew kubectl access · VorPilot</title>
+    <!--
+      The kubectl lease renewal page: a second entry of the web build, without
+      the app. Self-contained styles: nothing here may wait for the app's
+      stylesheet or fonts.
+    -->
+    <style>
+        :root { --bg: #ffffff; --fg: #1e1e1e; --muted: #6b6b6b; --accent: #2563eb; --ok: #15803d; }
+        @media (prefers-color-scheme: dark) {
+            :root { --bg: #1e1e1e; --fg: #ececec; --muted: #9a9a9a; --accent: #60a5fa; --ok: #4ade80; }
+        }
+        /* Any display set below would win over the browser's own rule for hidden. */
+        [hidden] { display: none !important; }
+        body {
+            margin: 0;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: var(--bg);
+            color: var(--fg);
+            font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+        }
+        main { max-width: 28rem; padding: 2rem 1rem; }
+        h1 { font-size: 1.25rem; margin: 0 0 0.5rem; }
+        h1.done::before { content: "✓ "; color: var(--ok); }
+        p { overflow-wrap: anywhere; margin: 0 0 1rem; color: var(--muted); }
+        a { color: var(--accent); }
+        button { font: inherit; padding: 0.45rem 1rem; border-radius: 6px; border: 1px solid var(--muted); background: transparent; color: var(--fg); cursor: pointer; }
+        button.quiet { padding: 0; border: 0; color: var(--muted); font-size: 0.85rem; text-decoration: underline; }
+        button:disabled { opacity: 0.6; cursor: default; }
+        #actions { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; margin-bottom: 1rem; }
+        #who strong { color: var(--fg); }
+    </style>
+</head>
+<body>
+<main>
+    <h1 id="status">Renewing kubectl access…</h1>
+    <p id="detail"></p>
+    <p id="who" hidden>Signed in as <strong id="user"></strong></p>
+    <div id="actions">
+        <button id="switch" hidden>Sign in as another user</button>
+        <a id="action" hidden></a>
+    </div>
+    <p id="hint" hidden>You are signed in as the same user again: your sign-in provider kept its own session. Sign out at the provider, or open the link from the terminal in a private window.</p>
+</main>
+<script type="module" src="./kubectl-renew/main.ts"></script>
+</body>
+</html>

@@ -1,0 +1,689 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["idp", "oidc", "scout", "agents", "vpa", "gateway"],
+  "properties": {
+    "scheduling": {"$ref": "#/definitions/scheduling"},
+    "imagePullSecrets": {"$ref": "#/definitions/pullSecrets"},
+    "priorityClass": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": {"type": "boolean"},
+        "name": {"type": "string", "maxLength": 253, "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"},
+        "value": {"type": "integer", "minimum": 1, "maximum": 1000000000, "description": "User classes may not exceed 1000000000; the system classes sit above."}
+      }
+    },
+    "vpa": {
+      "type": "object",
+      "required": ["enabled", "updateMode", "controlledValues"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "updateMode": {"type": "string", "enum": ["Off", "Initial", "Recreate", "InPlaceOrRecreate", "InPlace"]},
+        "controlledValues": {"type": "string", "enum": ["RequestsOnly", "RequestsAndLimits"]}
+      }
+    },
+    "gateway": {
+      "type": "object",
+      "required": ["controllerNamespace", "vpa"],
+      "properties": {
+        "controllerNamespace": {"type": "string", "minLength": 1, "maxLength": 63, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
+        "vpa": {"$ref": "#/definitions/vpaComponent"},
+        "envoyGateway": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"enabled": {"type": "boolean"}}
+        },
+        "listenerPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "infrastructure": {"$ref": "#/definitions/gatewayInfrastructure"},
+        "addresses": {"$ref": "#/definitions/gatewayAddresses"},
+        "scheduling": {"$ref": "#/definitions/scheduling"},
+        "envoyService": {"$ref": "#/definitions/envoyService"},
+        "replicas": {"$ref": "#/definitions/proxyReplicas"},
+        "clientKeepalive": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "interval": {"type": "string", "pattern": "^[1-9][0-9]*(s|m)$"},
+            "timeout": {"type": "string", "pattern": "^[1-9][0-9]*(s|m)$"}
+          }
+        },
+        "flowControl": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "client": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "streamWindow": {"$ref": "#/definitions/byteQuantity"},
+                "connectionWindow": {"$ref": "#/definitions/byteQuantity"},
+                "bufferLimit": {"$ref": "#/definitions/byteQuantity"},
+                "connectionLimit": {"type": "integer", "minimum": 0},
+                "idleTimeout": {"type": "string", "pattern": "^[1-9][0-9]*(s|m|h)$"}
+              }
+            },
+            "backend": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "streamWindow": {"$ref": "#/definitions/byteQuantity"},
+                "connectionWindow": {"$ref": "#/definitions/byteQuantity"},
+                "bufferLimit": {"$ref": "#/definitions/byteQuantity"}
+              }
+            }
+          }
+        }
+      }
+    },
+    "idp": {
+      "type": "object",
+      "required": ["provider"],
+      "properties": {
+        "provider": {"type": "string", "enum": ["dex", "keycloak", "authentik", "oidc"]},
+        "dex": {"$ref": "#/definitions/provider"},
+        "keycloak": {"$ref": "#/definitions/provider"},
+        "authentik": {"$ref": "#/definitions/provider"},
+        "oidc": {"$ref": "#/definitions/provider"}
+      }
+    },
+    "certificate": {
+      "type": "object",
+      "properties": {
+        "create": {"type": "boolean"},
+        "secretName": {"type": "string", "minLength": 1, "maxLength": 253},
+        "dnsNames": {"type": "array", "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "oidc": {
+      "type": "object",
+      "required": ["enabled", "edgeJwtAuthn", "caBundle"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "edgeJwtAuthn": {"type": "boolean"},
+        "caBundle": {"type": "string"}
+      }
+    },
+    "scout": {
+      "type": "object",
+      "required": ["ce", "licensingRequired", "config", "portForward", "autoscaling", "vpa", "metrics"],
+      "properties": {
+        "ce": {"type": "boolean"},
+        "licensingRequired": {"type": "string", "enum": ["true", "false"]},
+        "licensing": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "uiHidden": {"type": "boolean", "description": "Keep licensing out of the UI: no License tab and no warnings about the license. Presentation only."}
+          }
+        },
+        "image": {"$ref": "#/definitions/image"},
+        "scheduling": {"$ref": "#/definitions/scheduling"},
+        "extraEnv": {"$ref": "#/definitions/extraEnv"},
+        "autoscaling": {
+          "type": "object",
+          "required": ["mode"],
+          "properties": {
+            "mode": {"type": "string", "enum": ["vpa", "hpa", "none"]}
+          }
+        },
+        "vpa": {"$ref": "#/definitions/vpaBounds"},
+        "portForward": {
+          "type": "object",
+          "required": ["enabled", "debugPort", "resources", "authority", "vpa"],
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "debugPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+            "healthPort": {"type": ["integer", "null"], "minimum": 1, "maximum": 65535},
+            "limits": {
+              "type": "object",
+              "required": ["maxRemoteSessions", "maxSessionsPerOwner"],
+              "properties": {
+                "maxRemoteSessions": {"type": "integer", "minimum": 1, "maximum": 65536},
+                "maxSessionsPerOwner": {"type": "integer", "minimum": 1, "maximum": 65536},
+                "maxConnectionsPerSession": {"type": "integer", "minimum": 1, "maximum": 1024}
+              }
+            },
+            "resources": {"type": "object"},
+            "vpa": {"$ref": "#/definitions/vpaComponent"},
+            "scheduling": {"$ref": "#/definitions/scheduling"},
+            "extraEnv": {"$ref": "#/definitions/extraEnv"},
+            "authority": {
+              "type": "object",
+              "required": ["port", "audience", "tokenExpirationSeconds", "tls"],
+              "properties": {
+                "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                "audience": {"type": "string", "minLength": 1, "pattern": "^[^,[:space:]]+$"},
+                "tokenExpirationSeconds": {"type": "integer", "minimum": 600, "maximum": 86400},
+                "tls": {
+                  "type": "object",
+                  "required": ["create", "serverSecretName", "caSecretName", "caKey", "serverName"],
+                  "properties": {
+                    "create": {"type": "boolean"},
+                    "serverSecretName": {"type": "string", "minLength": 1},
+                    "caSecretName": {"type": "string", "minLength": 1},
+                    "caKey": {"type": "string", "minLength": 1},
+                    "serverName": {"type": "string"}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "userGroups": {
+          "type": "object",
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "crd": {
+              "type": "object",
+              "properties": {"create": {"type": "boolean"}}
+            }
+          }
+        },
+        "kubeAccess": {
+          "type": "object",
+          "properties": {
+            "scheduling": {"$ref": "#/definitions/scheduling"},
+            "extraEnv": {"$ref": "#/definitions/extraEnv"},
+            "enabled": {"type": "boolean"},
+            "replicas": {"type": "integer", "minimum": 1, "maximum": 32},
+            "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+            "envoyPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+            "crd": {
+              "type": "object",
+              "properties": {"create": {"type": "boolean"}}
+            },
+            "caBundle": {"type": "string"},
+            "limits": {
+              "type": "object",
+              "properties": {
+                "requestsPerUser": {"type": "integer", "minimum": 1, "maximum": 1024},
+                "streamsPerUser": {"type": "integer", "minimum": 1, "maximum": 1024},
+                "streams": {"type": "integer", "minimum": 1, "maximum": 65536}
+              }
+            },
+            "trustedProxyHops": {"type": "integer", "minimum": 1, "maximum": 4},
+            "streamIdleTimeout": {"type": "string", "pattern": "^([0-9]+(ms|s|m|h))+$"},
+            "maxConnections": {"type": "integer", "minimum": 1, "maximum": 1048576},
+            "resources": {"type": "object"},
+            "vpa": {"$ref": "#/definitions/vpaComponent"}
+          }
+        },
+        "shutdownDelay": {
+          "type": ["string", "null"],
+          "pattern": "^(([0-9]|[12][0-9])(\\.[0-9]+)?s|[0-9]{1,4}ms|[12][0-9]{4}ms)$",
+          "description": "A duration with a unit, below the pod's 30s termination grace period: 0s-29s or 0ms-29999ms."
+        },
+        "healthPort": {"type": ["integer", "null"], "minimum": 1, "maximum": 65535,
+                       "description": "The main Scout's health server (/readyz/leader, read by Envoy's health check to find the leader). Default 8081."},
+        "minReadySeconds": {"type": ["integer", "null"], "minimum": 0, "maximum": 300,
+                            "description": "Seconds a new Scout pod stays Ready before a rollout (one pod at a time) stops an old one, so the internal Envoy learns its address through cluster DNS first. Default 10."},
+        "accessScope": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "maxNamespaces": {"type": ["integer", "null"], "minimum": 1},
+            "maxCandidates": {"type": ["integer", "null"], "minimum": 1},
+            "refreshTTL": {"type": ["string", "null"], "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$"}
+          }
+        },
+        "metrics": {
+          "type": "object",
+          "required": ["enabled", "port"],
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+            "allowFrom": {"type": "array", "items": {"type": "object"}},
+            "podAnnotations": {"type": "boolean"},
+            "perfDetail": {"type": "string", "enum": ["", "true", "false"]},
+            "clusterSizeInterval": {"type": "string", "pattern": "^$|^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$"},
+            "podMonitor": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {"type": "boolean"},
+                "interval": {"type": "string", "pattern": "^([0-9]+(ms|s|m|h))+$"},
+                "labels": {"type": "object", "additionalProperties": {"type": "string"}}
+              }
+            },
+            "prometheusRule": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {"type": "boolean"},
+                "labels": {"type": "object", "additionalProperties": {"type": "string"}}
+              }
+            }
+          }
+        },
+        "accessLog": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "existingSecret": {"type": "string", "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$", "maxLength": 253}
+          }
+        },
+        "config": {
+          "type": "object",
+          "required": ["oidc"],
+          "properties": {
+            "logLevel": {"type": "string", "enum": ["DEBUG", "INFO", "WARN", "ERROR"]},
+            "logFormat": {"type": "string", "enum": ["json", "text", "colored"]},
+            "adminGroups": {"type": "string"},
+            "impersonateGroupPrefix": {
+              "type": "string",
+              "not": {"pattern": "^system:"},
+              "description": "Prefix on impersonated groups; empty = none. system: is reserved by Kubernetes."
+            },
+            "viewerGroups": {"type": "string"},
+            "updateCheck": {"type": "boolean"},
+            "oidc": {
+              "type": "object",
+              "required": ["audience", "emailClaim", "groupsClaim", "tokenCacheTtl", "tokenCacheSize"],
+              "properties": {
+                "audience": {"type": "string"},
+                "emailClaim": {"type": "string", "minLength": 1},
+                "groupsClaim": {"type": "string", "minLength": 1},
+                "tokenCacheTtl": {"type": "string", "pattern": "^[1-9][0-9]*(ms|s|m|h)$"},
+                "tokenCacheSize": {"type": "integer", "minimum": 1}
+              }
+            }
+          }
+        }
+      }
+    },
+    "agents": {
+      "type": "object",
+      "required": ["enabled", "crd", "registry", "gateway"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "crd": {
+          "type": "object",
+          "required": ["create"],
+          "properties": {
+            "create": {"type": "boolean"}
+          }
+        },
+        "registry": {
+          "type": "object",
+          "required": ["namespace", "createNamespace"],
+          "properties": {
+            "namespace": {"type": "string", "minLength": 1, "maxLength": 63, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
+            "createNamespace": {"type": "boolean"}
+          }
+        },
+        "install": {
+          "type": "object",
+          "properties": {
+            "chartRef": {"type": "string", "maxLength": 512, "pattern": "^$|^[A-Za-z0-9._/][A-Za-z0-9._/:@+-]*$"},
+            "imagePullSecrets": {"$ref": "#/definitions/pullSecrets"}
+          }
+        },
+        "gateway": {
+          "type": "object",
+          "required": ["replicas", "port", "bootstrapPort", "routeDomain", "watchRetryDelay", "shutdownTimeout", "maxLiveClusters", "maxInstancesPerCluster", "snapshotPageSize", "maxMessageBytes", "enrollment", "resources", "tls", "vpa"],
+          "properties": {
+            "vpa": {"$ref": "#/definitions/vpaComponent"},
+            "scheduling": {"$ref": "#/definitions/scheduling", "description": "Its topologySpreadConstraints replace the chart's default spread of the replicas over nodes."},
+            "extraEnv": {"$ref": "#/definitions/extraEnv"},
+            "replicas": {"type": "integer", "minimum": 1, "maximum": 32, "description": "Gateway replicas. Every agent holds a tunnel connection to each."},
+            "minReadySeconds": {"type": "integer", "minimum": 0, "maximum": 599, "description": "How long a new gateway replica stays Ready before the rollout replaces the next one; below the Deployment's 600s progress deadline, which the API requires. Optional: the template defaults to 30."},
+            "agentReplicas": {"type": "integer", "minimum": 1, "maximum": 64, "description": "Agent replicas per cluster the control and ingress limit checks are sized for. Optional: the templates default to 1."},
+            "agentKeepalive": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "gRPC keepalive of the agent control and tunnel endpoints: a silent agent connection is dropped within time + timeout. Optional: the templates default to 30s / 20s.",
+              "properties": {
+                "time": {"type": "string", "pattern": "^[1-9][0-9]*(s|m|h)$"},
+                "timeout": {"type": "string", "pattern": "^[1-9][0-9]*(s|m)$"}
+              }
+            },
+            "podAnnotations": {
+              "type": "object",
+              "additionalProperties": {"type": "string"}
+            },
+            "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+            "bootstrapPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+            "healthPort": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "The gateway Pod's probe port (/healthz, /readyz). Optional: the template defaults to 8081."},
+            "ingress": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled", "controlHostname", "tunnelHostname"],
+              "properties": {
+                "enabled": {"type": "boolean"},
+                "controlHostname": {"type": "string", "maxLength": 253, "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$"},
+                "tunnelHostname": {"type": "string", "maxLength": 253, "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)+$"},
+                "mode": {"type": "string", "enum": ["gateway", "loadBalancer"]},
+                "listenerPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+                "tlsRouteApiVersion": {"type": "string"},
+                "infrastructure": {"$ref": "#/definitions/gatewayInfrastructure"},
+                "addresses": {"$ref": "#/definitions/gatewayAddresses"},
+                "loadBalancer": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "loadBalancerClass": {"type": "string"},
+                    "loadBalancerSourceRanges": {"type": "array", "items": {"type": "string", "minLength": 1}},
+                    "externalTrafficPolicy": {"type": "string", "enum": ["Cluster", "Local"]},
+                    "allocateLoadBalancerNodePorts": {"type": ["boolean", "null"], "description": "false: no NodePorts on the agent Services (loadBalancerSourceRanges does not filter them); absent counts as true."},
+                    "control": {"$ref": "#/definitions/annotatedService"},
+                    "tunnel": {"$ref": "#/definitions/annotatedService"}
+                  }
+                },
+                "connectionLimit": {"type": "integer", "minimum": 1, "maximum": 1000000},
+                "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
+                "scheduling": {"$ref": "#/definitions/scheduling"},
+                "envoyService": {"$ref": "#/definitions/envoyService"},
+                "replicas": {"$ref": "#/definitions/proxyReplicas"},
+                "tcpIdleTimeout": {"type": "string", "pattern": "^[1-9][0-9]*(s|m|h)$"},
+                "tcpKeepalive": {
+                  "type": "object",
+                  "required": ["idleTime", "interval", "probes"],
+                  "properties": {
+                    "idleTime": {"type": "string", "pattern": "^[1-9][0-9]*(s|m|h)$"},
+                    "interval": {"type": "string", "pattern": "^[1-9][0-9]*(s|m|h)$"},
+                    "probes": {"type": "integer", "minimum": 1, "maximum": 20}
+                  }
+                },
+                "vpa": {"$ref": "#/definitions/vpaComponent"}
+              }
+            },
+            "anp": {"description": "Removed: replaced by tunnel. Accepted here only so the templates can refuse it with the mapping to the new keys."},
+            "tunnel": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Scout's own agent tunnel. Optional: the templates default every key, so a release upgraded with --reuse-values gets the hint about the former anp block first.",
+              "properties": {
+                "enabled": {"const": true},
+                "agentPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+                "scoutPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+                "maxConnections": {"type": "integer", "minimum": 1, "maximum": 65536},
+                "maxAgentConnections": {"type": "integer", "minimum": 1, "maximum": 65536},
+                "connectTimeout": {"type": "string", "pattern": "^[1-9][0-9]*(s|m)$"},
+                "drainTimeout": {"type": "string", "pattern": "^[1-9][0-9]*(s|m)$"},
+                "streamWindow": {"type": "integer", "minimum": 65536, "maximum": 16777216},
+                "maxStreamsPerAgentConnection": {"type": "integer", "minimum": 1, "maximum": 65536},
+                "maxStreamsPerReplica": {"type": "integer", "minimum": 1, "maximum": 1048576},
+                "stalledReaderTimeout": {"type": "string", "pattern": "^(0|[1-9][0-9]*(m|h))$"},
+                "dialAckTimeout": {"type": "string", "pattern": "^[1-9][0-9]*(s|m)$"}
+              }
+            },
+            "routeDomain": {"type": "string", "minLength": 1, "maxLength": 218, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"},
+            "watchRetryDelay": {"type": "string", "pattern": "^[1-9][0-9]*(ms|s|m|h)$"},
+            "shutdownTimeout": {"type": "string", "pattern": "^[1-9][0-9]*(ms|s|m|h)$"},
+            "maxLiveClusters": {"type": "integer", "minimum": 1, "maximum": 65536},
+            "maxInstancesPerCluster": {"type": "integer", "minimum": 1, "maximum": 1024},
+            "snapshotPageSize": {"type": "integer", "minimum": 1, "maximum": 16},
+            "maxMessageBytes": {"type": "integer", "minimum": 4194304, "maximum": 16777216},
+            "enrollment": {
+              "type": "object",
+              "required": ["registryRpcTimeout", "accessCacheCapacity", "accessWatchRetryDelay", "tokenDefaultTtl", "tokenMaxTtl", "tokenDefaultInstallations", "tokenMaxInstallations", "tokenCleanupInterval", "tokenCleanupPageSize", "recoveryReconcileTimeout", "certificateTtl", "certificateMaxTtl", "accessCredentialMaxTtl", "maxCertificatesPerCluster", "maxCsrBytes", "maxBootstrapConnections", "bootstrapMaxMessageBytes", "bootstrapShutdownTimeout"],
+              "properties": {
+                "registryRpcTimeout": {"type": "string", "pattern": "^[1-9][0-9]*(ms|s|m|h)$"},
+                "accessCacheCapacity": {"type": "integer", "minimum": 1, "maximum": 4096},
+                "accessWatchRetryDelay": {"type": "string", "pattern": "^[1-9][0-9]*(ms|s|m|h)$"},
+                "accessWatchRetryMaxDelay": {"type": "string", "maxLength": 8, "pattern": "^[1-9][0-9]*(ms|s|m)$"},
+                "credentialReconcileRetryDelay": {"type": "string", "maxLength": 8, "pattern": "^[1-9][0-9]*(ms|s|m|h)$"},
+                "credentialInformerRefreshTimeout": {"type": "string", "maxLength": 8, "pattern": "^[1-9][0-9]*(ms|s|m|h)$"},
+                "credentialSessionCloseTimeout": {"type": "string", "maxLength": 8, "pattern": "^[1-9][0-9]*(ms|s|m|h)$"},
+                "tokenDefaultTtl": {"type": "string", "maxLength": 12, "pattern": "^[1-9][0-9]*(ms|s|m|h)$"},
+                "tokenMaxTtl": {"type": "string", "maxLength": 12, "pattern": "^[1-9][0-9]*(ms|s|m|h)$"},
+                "tokenDefaultInstallations": {"type": "integer", "minimum": 1, "maximum": 4096},
+                "tokenMaxInstallations": {"type": "integer", "minimum": 1, "maximum": 4096},
+                "tokenCleanupInterval": {"type": "string", "pattern": "^[1-9][0-9]*(ms|s|m|h)$"},
+                "tokenCleanupPageSize": {"type": "integer", "minimum": 1, "maximum": 1000},
+                "requests": {
+                  "type": ["object", "null"],
+                  "additionalProperties": false,
+                  "description": "Enrollment tokens made outside the hub, as labeled Secrets in the registry namespace. Optional: off for releases without the block.",
+                  "properties": {
+                    "enabled": {"type": "boolean"},
+                    "subjects": {
+                      "type": ["array", "null"],
+                      "maxItems": 32,
+                      "items": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["kind", "name", "namespace"],
+                            "properties": {
+                              "kind": {"const": "ServiceAccount"},
+                              "name": {"type": "string", "minLength": 1, "maxLength": 253, "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"},
+                              "namespace": {"type": "string", "minLength": 1, "maxLength": 63, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"}
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["kind", "name"],
+                            "properties": {
+                              "kind": {"enum": ["User", "Group"]},
+                              "name": {"type": "string", "minLength": 1, "maxLength": 512}
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                },
+                "recoveryReconcileTimeout": {"type": "string", "maxLength": 8, "pattern": "^[1-9][0-9]*(ms|s|m)$"},
+                "certificateTtl": {"type": "string", "maxLength": 12, "pattern": "^[1-9][0-9]*(s|m|h)$"},
+                "certificateMaxTtl": {"type": "string", "maxLength": 12, "pattern": "^[1-9][0-9]*(s|m|h)$"},
+                "expiredRenewalGrace": {"type": ["string", "integer"], "maxLength": 12, "pattern": "^(0|0s|[1-9][0-9]*(s|m|h))$", "minimum": 0, "maximum": 0},
+                "accessCredentialMaxTtl": {"type": "string", "maxLength": 12, "pattern": "^[1-9][0-9]*(s|m|h)$"},
+                "maxCertificatesPerCluster": {"type": "integer", "minimum": 1, "maximum": 1024},
+                "maxCsrBytes": {"type": "integer", "minimum": 1024, "maximum": 1048576},
+                "maxControlConnections": {"type": "integer", "minimum": 1, "maximum": 65536},
+                "maxBootstrapConnections": {"type": "integer", "minimum": 1, "maximum": 65536},
+                "bootstrapMaxMessageBytes": {"type": "integer", "minimum": 65536, "maximum": 4194304},
+                "bootstrapShutdownTimeout": {"type": "string", "pattern": "^[1-9][0-9]*(ms|s|m|h)$"}
+              }
+            },
+            "resources": {"type": "object"},
+            "tls": {
+              "type": "object",
+              "required": ["create", "serverSecretName", "clientSecretName", "caSecretName", "caKey", "serverName", "allowedClientUri", "agentCaSecretName", "agentCaKeyRevision", "agentCaRotateKey", "agentServerCertificateRevision", "agentServerSecretName", "agentServerName"],
+              "properties": {
+                "create": {"type": "boolean"},
+                "serverSecretName": {"type": "string", "minLength": 1},
+                "clientSecretName": {"type": "string", "minLength": 1},
+                "caSecretName": {"type": "string", "minLength": 1},
+                "caKey": {"type": "string", "minLength": 1},
+                "serverName": {"type": "string"},
+                "allowedClientUri": {"type": "string", "pattern": "^[a-z][a-z0-9+.-]*://[^/?#]+/.+$"},
+                "agentCaSecretName": {"type": "string", "minLength": 1},
+                "agentCaKeyRevision": {"type": "string", "maxLength": 40, "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
+                "agentCaRotateKey": {"type": "boolean"},
+                "agentCaPreviousLeafRevision": {"type": "string", "maxLength": 40, "pattern": "^-$|^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
+                "agentServerCertificateRevision": {"type": "string", "maxLength": 40, "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
+                "agentServerSecretName": {"type": "string", "minLength": 1},
+                "agentServerName": {"type": "string"}
+              }
+            }
+          }
+        }
+      }
+    },
+    "envoy": {
+      "type": "object",
+      "required": ["vpa"],
+      "properties": {
+        "image": {"$ref": "#/definitions/image"},
+        "replicas": {"$ref": "#/definitions/replicas"},
+        "accessLog": {"type": "boolean"},
+        "vpa": {"$ref": "#/definitions/vpaComponent"},
+        "scheduling": {"$ref": "#/definitions/scheduling"},
+        "extraEnv": {"$ref": "#/definitions/extraEnv"}
+      }
+    },
+    "oauth2Proxy": {
+      "type": "object",
+      "required": ["vpa"],
+      "properties": {
+        "image": {"$ref": "#/definitions/image"},
+        "replicas": {"$ref": "#/definitions/replicas"},
+        "vpa": {"$ref": "#/definitions/vpaComponent"},
+        "scheduling": {"$ref": "#/definitions/scheduling"},
+        "extraEnv": {"$ref": "#/definitions/extraEnv"},
+        "existingSecret": {"type": "string", "maxLength": 253},
+        "extraArgs": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^--[a-z0-9][-a-z0-9]*(=.*)?$"}
+        },
+        "config": {
+          "type": "object",
+          "properties": {"providerTlsInsecureSkipVerify": {"type": "boolean"}}
+        }
+      }
+    },
+    "frontend": {
+      "type": "object",
+      "required": ["vpa"],
+      "properties": {
+        "image": {"$ref": "#/definitions/image"},
+        "replicas": {"$ref": "#/definitions/replicas"},
+        "scheduling": {"$ref": "#/definitions/scheduling"},
+        "extraEnv": {"$ref": "#/definitions/extraEnv"},
+        "podAnnotations": {
+          "type": "object",
+          "additionalProperties": {"type": "string"}
+        },
+        "vpa": {"$ref": "#/definitions/vpaComponent"}
+      }
+    }
+  },
+  "definitions": {
+    "pullSecrets": {
+      "description": "Pull Secrets: each a Secret name or {name: <Secret>}.",
+      "type": ["array", "null"],
+      "maxItems": 8,
+      "items": {
+        "oneOf": [
+          {"$ref": "#/definitions/secretName"},
+          {"type": "object", "required": ["name"], "additionalProperties": false, "properties": {"name": {"$ref": "#/definitions/secretName"}}}
+        ]
+      }
+    },
+    "secretName": {"type": "string", "minLength": 1, "maxLength": 253, "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"},
+    "replicas": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "More than one renders a PodDisruptionBudget (maxUnavailable 1)."
+    },
+    "proxyReplicas": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 32,
+      "description": "Envoy Gateway proxy replicas (EnvoyProxy envoyDeployment.replicas), spread over nodes; more than one adds a disruption budget (envoyPDB maxUnavailable 1). Default 2."
+    },
+    "gatewayInfrastructure": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Gateway spec.infrastructure: the controller carries these over to the resources it creates for the Gateway.",
+      "properties": {
+        "annotations": {"type": "object", "additionalProperties": {"type": "string"}},
+        "labels": {"type": "object", "additionalProperties": {"type": "string"}}
+      }
+    },
+    "gatewayAddresses": {
+      "type": "array",
+      "description": "Gateway spec.addresses: addresses requested for the Gateway.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["value"],
+        "properties": {
+          "type": {"type": "string", "minLength": 1},
+          "value": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "annotatedService": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "annotations": {"type": "object", "additionalProperties": {"type": "string"}}
+      }
+    },
+    "vpaBounds": {
+      "type": "object",
+      "properties": {
+        "minAllowed": {"$ref": "#/definitions/resourceQuantities"},
+        "maxAllowed": {"$ref": "#/definitions/resourceQuantities"}
+      }
+    },
+    "vpaComponent": {
+      "allOf": [{"$ref": "#/definitions/vpaBounds"}],
+      "type": "object",
+      "required": ["enabled"],
+      "properties": {"enabled": {"type": "boolean"}}
+    },
+    "byteQuantity": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*(Ki|Mi)?$"
+    },
+    "resourceQuantities": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cpu": {"type": ["string", "number"]},
+        "memory": {"type": ["string", "number"]}
+      }
+    },
+    "image": {
+      "type": "object",
+      "required": ["repository", "tag", "digest"],
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "tag": {"type": "string", "description": "Empty: the chart's appVersion."},
+        "digest": {"type": "string", "pattern": "^(|sha256:[a-f0-9]{64})$"}
+      }
+    },
+    "provider": {
+      "type": "object",
+      "properties": {
+        "issuerUrl": {"type": "string"},
+        "loginUrl": {"type": "string"},
+        "redeemUrl": {"type": "string"},
+        "jwksUrl": {"type": "string"},
+        "introspectUrl": {"type": "string"},
+        "clientId": {"type": "string"},
+        "clientSecret": {"type": "string"},
+        "emailClaim": {"type": "string"},
+        "groupsClaim": {"type": "string"}
+      }
+    },
+    "scheduling": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Pod placement. Per field the component's own wins over the global one, which wins over the chart's default; a field is replaced, not merged.",
+      "properties": {
+        "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
+        "tolerations": {"type": "array", "items": {"type": "object"}},
+        "affinity": {"type": "object"},
+        "topologySpreadConstraints": {"type": "array", "items": {"type": "object"}},
+        "priorityClassName": {"type": "string", "description": "Not applied to Envoy Gateway proxy pods (the EnvoyProxy pod spec has no such field)."}
+      }
+    },
+    "extraEnv": {
+      "type": "array",
+      "description": "Container env entries appended after the chart's own.",
+      "items": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string", "minLength": 1}}}
+    },
+    "envoyService": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The Envoy Gateway proxy's Service (EnvoyProxy envoyService). loadBalancerIP pins the address where Gateway addresses (Service externalIPs) are refused, e.g. GKE.",
+      "properties": {
+        "loadBalancerIP": {"type": "string"},
+        "loadBalancerSourceRanges": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "externalTrafficPolicy": {"type": "string", "enum": ["Cluster", "Local"], "description": "Unset: Cluster — every node is a load balancer backend, the proxy sees a node's address. Local: the client's address is kept, only nodes with a proxy replica are backends."},
+        "annotations": {"type": "object", "additionalProperties": {"type": "string"}}
+      }
+    }
+  }
+}

@@ -1,0 +1,16 @@
+# buf.gen.ts.yaml — TypeScript of VorPilot Server's scout/v1 protocols for the Server frontend,
+# with the core frontend's protoc-gen-es and options. It is run (buf.yaml says
+# how) with the output base frontend/: the code lands in frontend/gen/scout/v1 (src/enterprise/gen/... in the core's
+# frontend). The core's messages they use are imported from the core's own
+# generated code (@/gen/...), so there is one copy of each type. Only
+# common_pb is rewritten — the one core file VorPilot Server's scout/v1 files import today;
+# a Server proto importing another core file needs its own rewrite_imports line
+# (without it, vue-tsc fails on a relative import that does not exist).
+version: v2
+plugins:
+  - local: protoc-gen-es
+    out: gen
+    opt:
+      - target=ts
+      - import_extension=.js
+      - rewrite_imports=./scout/v1/common_pb.js:@/gen

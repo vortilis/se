@@ -1,0 +1,178 @@
+syntax = "proto3";
+
+package scout.internal.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "vortilis.com/vorpilot/internal/enterprise/gen/go/scout/control/v1;controlv1";
+
+// PortForwardAuthorityService is served only by one main Scout replica at a
+// time, on its private TLS listener. It is not part of the public scout.v1 surface.
+service PortForwardAuthorityService {
+  rpc AdmitPortForward(AdmitPortForwardRequest) returns (AdmitPortForwardResponse);
+  rpc ReconcilePortForwards(ReconcilePortForwardsRequest) returns (ReconcilePortForwardsResponse);
+  rpc TouchPortForwards(TouchPortForwardsRequest) returns (TouchPortForwardsResponse);
+  rpc ReleasePortForward(ReleasePortForwardRequest) returns (ReleasePortForwardResponse);
+  rpc WatchPortForwardPolicy(WatchPortForwardPolicyRequest) returns (stream WatchPortForwardPolicyResponse);
+}
+
+enum PortForwardPolicyDecision {
+  PORT_FORWARD_POLICY_DECISION_UNSPECIFIED = 0;
+  PORT_FORWARD_POLICY_DECISION_ALLOW = 1;
+  PORT_FORWARD_POLICY_DECISION_DENY = 2;
+}
+
+enum PortForwardPolicyReason {
+  PORT_FORWARD_POLICY_REASON_UNSPECIFIED = 0;
+  PORT_FORWARD_POLICY_REASON_DEPLOYMENT_DISABLED = 1;
+  PORT_FORWARD_POLICY_REASON_USER_BLOCKED = 2;
+  PORT_FORWARD_POLICY_REASON_SEAT_LIMIT = 3;
+  PORT_FORWARD_POLICY_REASON_LEASE_EXPIRED = 4;
+  PORT_FORWARD_POLICY_REASON_OWNER_GENERATION = 5;
+  PORT_FORWARD_POLICY_REASON_AUTHORITY_EPOCH = 6;
+  PORT_FORWARD_POLICY_REASON_RELEASED = 7;
+}
+
+message AdmitPortForwardRequest {
+  string pf_instance_id = 1;
+  string create_request_id = 2;
+  string normalized_owner = 3;
+  string proposed_session_id = 4;
+}
+
+message AdmitPortForwardResponse {
+  PortForwardPolicyDecision decision = 1;
+  PortForwardPolicyReason reason = 2;
+  string message = 3;
+  PortForwardLease lease = 4;
+  string authority_epoch = 5;
+  uint64 sequence = 6;
+}
+
+message PortForwardLease {
+  string lease_id = 1;
+  string normalized_owner = 2;
+  uint64 owner_generation = 3;
+  google.protobuf.Timestamp expires_at = 4;
+}
+
+message ActivePortForward {
+  string session_id = 1;
+  string lease_id = 2;
+  string normalized_owner = 3;
+  uint64 owner_generation = 4;
+}
+
+message ReconcilePortForwardsRequest {
+  string pf_instance_id = 1;
+  string observed_authority_epoch = 2;
+  repeated ActivePortForward active_sessions = 3;
+}
+
+message ReconcilePortForwardDecision {
+  string session_id = 1;
+  PortForwardPolicyDecision decision = 2;
+  PortForwardPolicyReason reason = 3;
+  uint64 owner_generation = 4;
+  google.protobuf.Timestamp lease_expires_at = 5;
+  // For every ALLOW decision, this is the authoritative lease for the current
+  // epoch and replaces the lease ID supplied by the caller.
+  string lease_id = 6;
+}
+
+message ReconcilePortForwardsResponse {
+  string authority_epoch = 1;
+  uint64 snapshot_sequence = 2;
+  bool deployment_allowed = 3;
+  repeated ReconcilePortForwardDecision sessions = 4;
+}
+
+message PortForwardLeaseTouch {
+  string session_id = 1;
+  string lease_id = 2;
+  uint64 owner_generation = 3;
+}
+
+message TouchPortForwardsRequest {
+  string pf_instance_id = 1;
+  string authority_epoch = 2;
+  repeated PortForwardLeaseTouch leases = 3;
+}
+
+message PortForwardLeaseStatus {
+  string session_id = 1;
+  string lease_id = 2;
+  PortForwardPolicyDecision decision = 3;
+  PortForwardPolicyReason reason = 4;
+  uint64 owner_generation = 5;
+  google.protobuf.Timestamp expires_at = 6;
+}
+
+message TouchPortForwardsResponse {
+  string authority_epoch = 1;
+  uint64 sequence = 2;
+  repeated PortForwardLeaseStatus leases = 3;
+}
+
+message ReleasePortForwardRequest {
+  string pf_instance_id = 1;
+  string authority_epoch = 2;
+  string session_id = 3;
+  string lease_id = 4;
+}
+
+message ReleasePortForwardResponse {
+  string authority_epoch = 1;
+  uint64 sequence = 2;
+  bool released = 3;
+}
+
+message WatchPortForwardPolicyRequest {
+  string pf_instance_id = 1;
+  string after_authority_epoch = 2;
+  uint64 after_sequence = 3;
+}
+
+message WatchPortForwardPolicyResponse {
+  string authority_epoch = 1;
+  uint64 sequence = 2;
+
+  oneof event_type {
+    PortForwardPolicySnapshot snapshot = 10;
+    PortForwardPolicyUpdate update = 11;
+    PortForwardPolicyHeartbeat heartbeat = 12;
+  }
+}
+
+message PortForwardPolicySnapshot {
+  bool deployment_allowed = 1;
+  repeated PortForwardOwnerPolicy owners = 2;
+  google.protobuf.Timestamp observed_at = 3;
+}
+
+enum PortForwardPolicyUpdateType {
+  PORT_FORWARD_POLICY_UPDATE_TYPE_UNSPECIFIED = 0;
+  PORT_FORWARD_POLICY_UPDATE_TYPE_DEPLOYMENT_ALLOW = 1;
+  PORT_FORWARD_POLICY_UPDATE_TYPE_DEPLOYMENT_DENY = 2;
+  PORT_FORWARD_POLICY_UPDATE_TYPE_OWNER_ALLOW = 3;
+  PORT_FORWARD_POLICY_UPDATE_TYPE_OWNER_REVOKE = 4;
+}
+
+message PortForwardPolicyUpdate {
+  PortForwardPolicyUpdateType type = 1;
+  string normalized_owner = 2;
+  uint64 owner_generation = 3;
+  PortForwardPolicyReason reason = 4;
+  string message = 5;
+}
+
+message PortForwardOwnerPolicy {
+  string normalized_owner = 1;
+  uint64 owner_generation = 2;
+  PortForwardPolicyDecision decision = 3;
+  PortForwardPolicyReason reason = 4;
+}
+
+message PortForwardPolicyHeartbeat {
+  google.protobuf.Timestamp observed_at = 1;
+}

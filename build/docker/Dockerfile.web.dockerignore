@@ -1,0 +1,8 @@
+# The context of Dockerfile.web: what it copies, without the tests.
+*
+!LICENSE
+!NOTICE
+!frontend
+!build/docker/nginx.conf
+**/__tests__
+**/node_modules

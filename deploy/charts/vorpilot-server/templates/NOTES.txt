@@ -1,0 +1,8 @@
+{{- $port := include "vorp.publicPort" . -}}
+VorPilot Server deployed to namespace {{ .Values.namespace }}.
+
+Identity provider: {{ .Values.idp.provider }}
+License: optional. Without one the hub works for up to 10 people at a time.
+
+Open https://{{ .Values.gateway.hostname }}{{ if ne $port "443" }}:{{ $port }}{{ end }}/ and sign in: members of
+{{ .Values.scout.config.adminGroups }} are the admins.

@@ -1,0 +1,120 @@
+{{- /*
+Prometheus Operator objects for the hub's metrics, each off by default
+(scout.metrics.podMonitor.enabled, scout.metrics.prometheusRule.enabled) and
+rendered only with scout.metrics.enabled. They need the monitoring.coreos.com
+CRDs in the cluster; without the operator, scrape the pods' metrics port
+(scout.metrics.podAnnotations adds the prometheus.io annotations).
+
+The PodMonitor scrapes every pod that serves the port: the hub Scout,
+scout-pf, the tunnel gateway, scout-kube-proxy, Envoy and oauth2-proxy, all on
+/metrics. Scout's processes label their series with role; the app label added
+here tells Envoy's and oauth2-proxy's apart.
+*/ -}}
+{{- $podMonitor := dig "podMonitor" dict .Values.scout.metrics }}
+{{- $rule := dig "prometheusRule" dict .Values.scout.metrics }}
+{{- $ns := .Values.namespace }}
+{{- $job := printf "%s/vorpilot-hub" $ns }}
+{{- if and .Values.scout.metrics.enabled $podMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: vorpilot-hub
+  namespace: {{ $ns }}
+  labels:
+    {{- include "vorp.labels" . | nindent 4 }}
+    {{- with $podMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchExpressions:
+    - key: app
+      operator: In
+      values: [scout, scout-pf, scout-tunnel-gateway, scout-kube-proxy, envoy, oauth2-proxy]
+  podMetricsEndpoints:
+  - port: metrics
+    path: /metrics
+    interval: {{ $podMonitor.interval | default "30s" }}
+    relabelings:
+    - sourceLabels: [__meta_kubernetes_pod_label_app]
+      targetLabel: app
+{{- end }}
+{{- if and .Values.scout.metrics.enabled $rule.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: vorpilot-hub
+  namespace: {{ $ns }}
+  labels:
+    {{- include "vorp.labels" . | nindent 4 }}
+    {{- with $rule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+  - name: vorpilot-hub
+    rules:
+    - alert: VorpilotHubTargetDown
+      expr: up{job="{{ $job }}"} == 0
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: A VorPilot hub pod does not answer its metrics scrape
+        description: {{ `"{{ $labels.pod }} has not answered for 5 minutes."` }}
+    - alert: VorpilotClusterUnhealthy
+      {{- /* max: only the leader lists clusters; two may overlap for a scrape
+             while the leadership moves. */}}
+      expr: max by (kind, status) (scout_clusters{namespace="{{ $ns }}", status=~"unhealthy|degraded"}) > 0
+      for: 15m
+      labels:
+        severity: warning
+      annotations:
+        summary: Clusters of the VorPilot hub are unhealthy
+        description: {{ `"{{ $value }} {{ $labels.kind }} cluster(s) {{ $labels.status }} for 15 minutes."` }}
+    - alert: VorpilotSeatsExhausted
+      expr: max(scout_active_users{namespace="{{ $ns }}"}) >= max(scout_license_seats_limit{namespace="{{ $ns }}"})
+      for: 10m
+      labels:
+        severity: warning
+      annotations:
+        summary: Every seat of the VorPilot hub is taken
+        description: New users cannot sign in until a seat frees up.
+    - alert: VorpilotLicenseNotInForce
+      expr: max(scout_license_not_in_force{namespace="{{ $ns }}"}) > 0
+      for: 10m
+      labels:
+        severity: warning
+      annotations:
+        summary: The VorPilot hub's license is not in force
+        description: The hub runs on the free seats. Admins area → License says why, and so does the hub's log.
+    - alert: VorpilotRecoveredPanics
+      expr: sum by (pod, where) (increase(scout_panics_recovered_total{namespace="{{ $ns }}"}[15m])) > 0
+      labels:
+        severity: warning
+      annotations:
+        summary: A VorPilot hub process recovered from a panic
+        description: {{ `"{{ $labels.pod }}: {{ $labels.where }}. The log has the stack."` }}
+    - alert: VorpilotGrpcServerErrors
+      expr: |
+        sum(rate(scout_grpc_requests_total{namespace="{{ $ns }}", code=~"Internal|Unknown|Unavailable|DataLoss"}[5m]))
+          / sum(rate(scout_grpc_requests_total{namespace="{{ $ns }}"}[5m])) > 0.05
+        and sum(rate(scout_grpc_requests_total{namespace="{{ $ns }}"}[5m])) > 0.1
+      for: 10m
+      labels:
+        severity: warning
+      annotations:
+        summary: More than 5% of the VorPilot hub's requests fail on the server
+        description: The access log (log_type ACCESS) names the calls and clusters.
+    - alert: VorpilotKubeAPIErrors
+      expr: |
+        sum by (target_cluster) (rate(scout_kube_api_requests_total{namespace="{{ $ns }}", code_class=~"5xx|error"}[5m]))
+          / sum by (target_cluster) (rate(scout_kube_api_requests_total{namespace="{{ $ns }}"}[5m])) > 0.1
+      for: 15m
+      labels:
+        severity: warning
+      annotations:
+        summary: A cluster's Kubernetes API fails the VorPilot hub's requests
+        description: {{ `"More than 10% of the hub's requests to {{ $labels.target_cluster }} fail."` }}
+{{- end }}

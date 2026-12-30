@@ -1,0 +1,257 @@
+{{- if eq (include "vorp.agentsEnabled" .) "true" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: scout-tunnel-gateway
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-tunnel-gateway
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.agents.gateway.replicas }}
+  # Every agent holds a tunnel connection to every replica, so a rollout
+  # replaces one replica at a time and the others keep serving; the surge Pod
+  # is a new replica the agents connect to once it is ready. minReadySeconds
+  # gives them time to reach it before the next old replica drains.
+  minReadySeconds: {{ int (dig "minReadySeconds" 30 .Values.agents.gateway) }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: scout-tunnel-gateway
+  template:
+    metadata:
+      labels:
+        app: scout-tunnel-gateway
+      {{- /* No config checksum: the gateway reads its settings from this pod
+             template (env, volumes), which rolls it by itself, and re-reads
+             scout-agent-install on every request; a checksum of
+             agents.gateway also rolled it on keys only Scout reads, cutting
+             tunneled sessions. */}}
+      {{- $metricsAnnotations := include "vorp.metricsPodAnnotations" . }}
+      {{- if or .Values.agents.gateway.podAnnotations $metricsAnnotations }}
+      annotations:
+        {{- with .Values.agents.gateway.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- $metricsAnnotations | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: scout-tunnel-gateway
+      {{- /* The tunnel drain window, then the other listeners stop
+             (agents.gateway.shutdownTimeout). */}}
+      terminationGracePeriodSeconds: {{ include "vorp.agentGatewayTerminationGrace" . }}
+      {{- /* Each replica holds every agent's tunnel; replicas on one node would
+             all go with it. Soft, so a small cluster still schedules them. The
+             default spread gives way to scheduling.topologySpreadConstraints. */}}
+      {{- include "vorp.podScheduling" (list .Values.agents.gateway $ (include "vorp.appSpreadDefaults" "scout-tunnel-gateway" | fromYaml)) | trim | nindent 6 }}
+      containers:
+      - name: tunnel-gateway
+        image: {{ include "vorp.image" (list .Values.scout.image $) }}
+        imagePullPolicy: {{ .Values.scout.image.pullPolicy }}
+        terminationMessagePolicy: FallbackToLogsOnError
+        ports:
+        - name: registry-mtls
+          containerPort: {{ .Values.agents.gateway.port }}
+        - name: agent-bootstrap
+          containerPort: {{ .Values.agents.gateway.bootstrapPort }}
+        - name: tunnel-scout
+          containerPort: {{ include "vorp.agentTunnel" (list . "scoutPort") }}
+        - name: tunnel-agent
+          containerPort: {{ include "vorp.agentTunnel" (list . "agentPort") }}
+        - name: health
+          containerPort: {{ include "vorp.agentGatewayHealthPort" . }}
+        {{- include "vorp.metricsContainerPort" . | nindent 8 }}
+        env:
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: SCOUT_PROCESS_ROLE
+          value: tunnel-gateway
+        {{- include "vorp.metricsEnv" . | nindent 8 }}
+        - name: SCOUT_LICENSING_REQUIRED
+          value: {{ .Values.scout.licensingRequired | quote }}
+        - name: SCOUT_LOG_LEVEL
+          value: {{ .Values.scout.config.logLevel | quote }}
+        - name: SCOUT_LOG_FORMAT
+          value: {{ .Values.scout.config.logFormat | default "json" | quote }}
+        - name: SCOUT_LOG_OUTPUT
+          value: {{ .Values.scout.config.logOutput | quote }}
+        - name: SCOUT_GATEWAY_REGISTRY_NAMESPACE
+          value: {{ .Values.agents.registry.namespace | quote }}
+        - name: SCOUT_GATEWAY_HEALTH_ADDRESS
+          value: {{ printf "0.0.0.0:%s" (include "vorp.agentGatewayHealthPort" .) | quote }}
+        - name: SCOUT_GATEWAY_LISTEN_ADDRESS
+          value: {{ printf "0.0.0.0:%v" .Values.agents.gateway.port | quote }}
+        - name: SCOUT_GATEWAY_TLS_CERT_FILE
+          value: /etc/scout/gateway/server-tls/tls.crt
+        - name: SCOUT_GATEWAY_TLS_KEY_FILE
+          value: /etc/scout/gateway/server-tls/tls.key
+        - name: SCOUT_GATEWAY_CLIENT_CA_FILE
+          value: /etc/scout/gateway/client-ca/ca.crt
+        - name: SCOUT_GATEWAY_ALLOWED_CLIENT_URI
+          value: {{ .Values.agents.gateway.tls.allowedClientUri | quote }}
+        - name: SCOUT_GATEWAY_ROUTE_DOMAIN
+          value: {{ .Values.agents.gateway.routeDomain | quote }}
+        - name: SCOUT_GATEWAY_WATCH_RETRY_DELAY
+          value: {{ .Values.agents.gateway.watchRetryDelay | quote }}
+        - name: SCOUT_GATEWAY_SHUTDOWN_TIMEOUT
+          value: {{ .Values.agents.gateway.shutdownTimeout | quote }}
+        - name: SCOUT_GATEWAY_MAX_LIVE_CLUSTERS
+          value: {{ printf "%d" (int .Values.agents.gateway.maxLiveClusters) | quote }}
+        - name: SCOUT_GATEWAY_MAX_INSTANCES_PER_CLUSTER
+          value: {{ printf "%d" (int .Values.agents.gateway.maxInstancesPerCluster) | quote }}
+        - name: SCOUT_GATEWAY_SNAPSHOT_PAGE_SIZE
+          value: {{ printf "%d" (int .Values.agents.gateway.snapshotPageSize) | quote }}
+        - name: SCOUT_GATEWAY_MAX_MESSAGE_BYTES
+          value: {{ printf "%d" (int .Values.agents.gateway.maxMessageBytes) | quote }}
+        - name: SCOUT_GATEWAY_TUNNEL_ENABLED
+          value: {{ include "vorp.agentTunnel" (list . "enabled") | quote }}
+        - name: SCOUT_GATEWAY_TUNNEL_AGENT_ADDRESS
+          value: {{ printf "0.0.0.0:%s" (include "vorp.agentTunnel" (list . "agentPort")) | quote }}
+        - name: SCOUT_GATEWAY_TUNNEL_SCOUT_ADDRESS
+          value: {{ printf "0.0.0.0:%s" (include "vorp.agentTunnel" (list . "scoutPort")) | quote }}
+        {{- /* The ready replicas are counted from the headless Service and
+               announced to the agents, so a replica count change restarts
+               nothing. */}}
+        - name: SCOUT_GATEWAY_TUNNEL_REPLICAS_ADDRESS
+          value: {{ printf "scout-tunnel-gateway-replicas.%s.svc:%s" .Values.namespace (include "vorp.agentTunnel" (list . "scoutPort")) | quote }}
+        {{- /* Agent connections this replica accepts at once; the agent ingress
+               may reach it with no limiting proxy in front (loadBalancer
+               mode). */}}
+        - name: SCOUT_GATEWAY_TUNNEL_MAX_AGENT_CONNECTIONS
+          value: {{ include "vorp.agentTunnelCapacity" . | quote }}
+        - name: SCOUT_GATEWAY_TUNNEL_CONNECT_TIMEOUT
+          value: {{ include "vorp.agentTunnel" (list . "connectTimeout") | quote }}
+        - name: SCOUT_GATEWAY_TUNNEL_DRAIN_TIMEOUT
+          value: {{ include "vorp.agentTunnel" (list . "drainTimeout") | quote }}
+        - name: SCOUT_GATEWAY_TUNNEL_STREAM_WINDOW
+          value: {{ include "vorp.agentTunnel" (list . "streamWindow") | quote }}
+        - name: SCOUT_GATEWAY_TUNNEL_MAX_STREAMS_PER_AGENT_CONNECTION
+          value: {{ include "vorp.agentTunnel" (list . "maxStreamsPerAgentConnection") | quote }}
+        - name: SCOUT_GATEWAY_TUNNEL_MAX_STREAMS_PER_REPLICA
+          value: {{ include "vorp.agentTunnel" (list . "maxStreamsPerReplica") | quote }}
+        - name: SCOUT_GATEWAY_TUNNEL_STALLED_READER_TIMEOUT
+          value: {{ include "vorp.agentTunnel" (list . "stalledReaderTimeout") | quote }}
+        - name: SCOUT_GATEWAY_TUNNEL_DIAL_ACK_TIMEOUT
+          value: {{ include "vorp.agentTunnel" (list . "dialAckTimeout") | quote }}
+        - name: SCOUT_AGENT_SERVER_KEEPALIVE_TIME
+          value: {{ dig "agentKeepalive" "time" "30s" .Values.agents.gateway | quote }}
+        - name: SCOUT_AGENT_SERVER_KEEPALIVE_TIMEOUT
+          value: {{ dig "agentKeepalive" "timeout" "20s" .Values.agents.gateway | quote }}
+        - name: SCOUT_GATEWAY_AGENT_INSTALL_FILE
+          value: /etc/scout/gateway/agent-install/install.json
+        - name: SCOUT_AGENT_ENROLLMENT_ENABLED
+          value: "true"
+        - name: SCOUT_AGENT_BOOTSTRAP_LISTEN_ADDRESS
+          value: {{ printf "0.0.0.0:%v" .Values.agents.gateway.bootstrapPort | quote }}
+        - name: SCOUT_AGENT_BOOTSTRAP_TLS_CERT_FILE
+          value: /etc/scout/gateway/agent-server-tls/tls.crt
+        - name: SCOUT_AGENT_BOOTSTRAP_TLS_KEY_FILE
+          value: /etc/scout/gateway/agent-server-tls/tls.key
+        - name: SCOUT_AGENT_CA_CERT_FILE
+          value: /etc/scout/gateway/agent-ca/tls.crt
+        - name: SCOUT_AGENT_CA_KEY_FILE
+          value: /etc/scout/gateway/agent-ca/tls.key
+        - name: SCOUT_AGENT_TOKEN_DEFAULT_TTL
+          value: {{ .Values.agents.gateway.enrollment.tokenDefaultTtl | quote }}
+        - name: SCOUT_AGENT_TOKEN_MAX_TTL
+          value: {{ .Values.agents.gateway.enrollment.tokenMaxTtl | quote }}
+        - name: SCOUT_AGENT_TOKEN_DEFAULT_INSTALLATIONS
+          value: {{ printf "%d" (int .Values.agents.gateway.enrollment.tokenDefaultInstallations) | quote }}
+        - name: SCOUT_AGENT_TOKEN_MAX_INSTALLATIONS
+          value: {{ printf "%d" (int .Values.agents.gateway.enrollment.tokenMaxInstallations) | quote }}
+        - name: SCOUT_AGENT_ENROLLMENT_REQUESTS_ENABLED
+          value: {{ include "vorp.enrollmentRequestsEnabled" . | quote }}
+        - name: SCOUT_AGENT_TOKEN_CLEANUP_INTERVAL
+          value: {{ .Values.agents.gateway.enrollment.tokenCleanupInterval | quote }}
+        - name: SCOUT_AGENT_TOKEN_CLEANUP_PAGE_SIZE
+          value: {{ printf "%d" (int .Values.agents.gateway.enrollment.tokenCleanupPageSize) | quote }}
+        - name: SCOUT_AGENT_RECOVERY_RECONCILE_TIMEOUT
+          value: {{ .Values.agents.gateway.enrollment.recoveryReconcileTimeout | quote }}
+        - name: SCOUT_AGENT_CERTIFICATE_TTL
+          value: {{ .Values.agents.gateway.enrollment.certificateTtl | quote }}
+        - name: SCOUT_AGENT_CERTIFICATE_MAX_TTL
+          value: {{ .Values.agents.gateway.enrollment.certificateMaxTtl | quote }}
+        - name: SCOUT_AGENT_EXPIRED_RENEWAL_GRACE
+          value: {{ include "vorp.agentExpiredRenewalGrace" . | quote }}
+        - name: SCOUT_AGENT_ACCESS_CREDENTIAL_MAX_TTL
+          value: {{ .Values.agents.gateway.enrollment.accessCredentialMaxTtl | quote }}
+        - name: SCOUT_AGENT_MAX_CERTIFICATES_PER_CLUSTER
+          value: {{ printf "%d" (int .Values.agents.gateway.enrollment.maxCertificatesPerCluster) | quote }}
+        - name: SCOUT_AGENT_MAX_CSR_BYTES
+          value: {{ printf "%d" (int .Values.agents.gateway.enrollment.maxCsrBytes) | quote }}
+        - name: SCOUT_AGENT_MAX_BOOTSTRAP_CONNECTIONS
+          value: {{ printf "%d" (int .Values.agents.gateway.enrollment.maxBootstrapConnections) | quote }}
+        - name: SCOUT_AGENT_MAX_CONTROL_CONNECTIONS
+          value: {{ include "vorp.agentControlCapacity" . | quote }}
+        - name: SCOUT_AGENT_BOOTSTRAP_MAX_MESSAGE_BYTES
+          value: {{ printf "%d" (int .Values.agents.gateway.enrollment.bootstrapMaxMessageBytes) | quote }}
+        - name: SCOUT_AGENT_BOOTSTRAP_SHUTDOWN_TIMEOUT
+          value: {{ .Values.agents.gateway.enrollment.bootstrapShutdownTimeout | quote }}
+        {{- with include "vorp.extraEnv" .Values.agents.gateway | trim }}
+        {{- . | nindent 8 }}
+        {{- end }}
+        volumeMounts:
+        - name: gateway-server-tls
+          mountPath: /etc/scout/gateway/server-tls
+          readOnly: true
+        - name: gateway-client-ca
+          mountPath: /etc/scout/gateway/client-ca
+          readOnly: true
+        - name: agent-server-tls
+          mountPath: /etc/scout/gateway/agent-server-tls
+          readOnly: true
+        - name: agent-ca
+          mountPath: /etc/scout/gateway/agent-ca
+          readOnly: true
+        - name: agent-install
+          mountPath: /etc/scout/gateway/agent-install
+          readOnly: true
+        {{- /* The health port is up from the process start to its exit. A
+               gateway that waits for its registry namespace or its CRDs stays
+               alive and not ready (the reason on /readyz and in the log), so
+               the rollout stops at it and the old replicas serve on; no
+               startup probe, which would restart it into a crash loop.
+               Ready only once every listener is open: replicas announce the
+               ready count to agents. */}}
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: health
+          periodSeconds: 5
+          failureThreshold: 3
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: health
+          periodSeconds: 10
+          failureThreshold: 3
+        resources:
+          {{- toYaml .Values.agents.gateway.resources | nindent 10 }}
+      volumes:
+      - name: gateway-server-tls
+        secret:
+          secretName: {{ .Values.agents.gateway.tls.serverSecretName }}
+      - name: gateway-client-ca
+        secret:
+          secretName: {{ .Values.agents.gateway.tls.caSecretName }}
+          items:
+          - key: {{ .Values.agents.gateway.tls.caKey }}
+            path: ca.crt
+      - name: agent-server-tls
+        secret:
+          secretName: {{ .Values.agents.gateway.tls.agentServerSecretName }}
+      - name: agent-ca
+        secret:
+          secretName: {{ .Values.agents.gateway.tls.agentCaSecretName }}
+      # Re-read per request: editing it never restarts the gateway.
+      - name: agent-install
+        configMap:
+          name: scout-agent-install
+{{ include "vorp.vpa" (dict "root" . "name" "scout-tunnel-gateway" "namespace" .Values.namespace "config" .Values.agents.gateway.vpa) }}
+{{- end }}

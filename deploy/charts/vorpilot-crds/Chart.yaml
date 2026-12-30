@@ -1,0 +1,15 @@
+# VorPilot hub CRDs: the CustomResourceDefinitions of every VorPilot Server hub
+# in a cluster, installed once per cluster. A cluster with one hub needs no
+# separate install — the hub chart installs them itself; with several hubs,
+# this chart owns them, at a version no lower than the newest hub's, and is
+# upgraded before the hubs.
+apiVersion: v2
+name: vorpilot-crds
+description: VorPilot Server hub CRDs — install once per cluster that runs several hubs
+type: application
+home: https://vortilis.com
+# Both are set to the release version when the chart is packaged.
+version: 0.0.0-dev
+appVersion: "0.0.0-dev"
+# As the hub chart: the CRDs use what its Kubernetes versions offer.
+kubeVersion: ">=1.33.0-0"

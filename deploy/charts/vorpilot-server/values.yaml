@@ -1,0 +1,1036 @@
+# vorpilot-server — values.
+#
+# ⚠️ NOT FOR DIRECT DEPLOY. Hostnames, secrets, and client IDs below are
+#    placeholders. Fields you MUST override for any real deploy:
+#   - idp.<provider>.{issuerUrl, loginUrl, redeemUrl, jwksUrl, introspectUrl, clientId, clientSecret}
+#   - gateway.hostname
+#   - certificate.dnsNames
+#   - oauth2Proxy.config.cookieSecret  (generate: openssl rand -base64 32 | tr '+/' '-_')
+#   - oauth2Proxy.config.redirectUrl   (must match gateway.hostname)
+#   - scout.config.adminGroups         (your IdP group(s) of VorPilot admins)
+#   The client and cookie secrets may instead come from oauth2Proxy.existingSecret.
+#
+# Requires cert-manager, a Gateway API controller (gateway.className) and, with
+# vpa.enabled, the Vertical Pod Autoscaler. The Envoy Gateway-specific
+# resources render only with gateway.envoyGateway.enabled (the default).
+
+namespace: vorp-system
+
+# --- Pod placement ---
+# For every pod of the hub, the Envoy Gateway proxies included (e.g. a
+# dedicated node pool with a taint). Each component may set its own
+# `scheduling` (scout, scout.portForward, scout.kubeAccess, agents.gateway,
+# agents.gateway.ingress, gateway, envoy, oauth2Proxy, frontend); per field
+# the component's wins over this one, which wins over the chart's default (the
+# agent gateway spreads its replicas over nodes). A field is replaced, not
+# merged. The proxy pods take no priorityClassName (EnvoyProxy has none).
+# Each Deployment's component also takes `extraEnv`: container env entries
+# appended after the chart's own.
+scheduling:
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  priorityClassName: ""
+
+# Secrets every pod of the hub pulls its images with, the Envoy Gateway proxies
+# included: images from a private registry or mirror. Each entry is a Secret
+# name in the hub's namespace (kubernetes.io/dockerconfigjson) or
+# {name: <Secret>}. Agents on other clusters take agents.install.imagePullSecrets.
+# Example: imagePullSecrets: [registry-key]
+imagePullSecrets: []
+
+# --- Priority ---
+# The chart's PriorityClass, on by default: every pod of the hub runs at it
+# unless scheduling.priorityClassName (global or a component's) names another,
+# so a full cluster evicts other workloads before the hub. Cluster-scoped, named
+# <release>-critical unless `name` is set (hashed when another release holds
+# that name; set `name` under GitOps); `value` stays below the system
+# classes (at most 1000000000) and cannot change on an existing class
+# (Kubernetes refuses): change `name` with it. create false: no class of the
+# chart's (pods run at scheduling.priorityClassName or the cluster's default).
+priorityClass:
+  create: true
+  name: ""
+  value: 1000000
+
+# --- Vertical Pod Autoscaler ---
+# One VPA per Deployment this chart renders (plus the Envoy Gateway proxy),
+# each with a per-component `vpa` block (enabled, minAllowed, maxAllowed).
+# Requires the VPA CRDs + controllers in the cluster; install fails without
+# them, so set enabled=false on clusters that have no VPA.
+#   updateMode: InPlaceOrRecreate resizes running pods in place and evicts only
+#     when the kubelet cannot (infeasible / long-deferred resize, QoS change).
+#     InPlace (never evicts) is alpha in VPA 1.7+ and needs --feature-gates=InPlace=true
+#     on the VPA admission-controller and updater.
+#   controlledValues: RequestsOnly — the chart sets requests only; limits, if an
+#     operator adds them, stay fixed instead of being scaled proportionally.
+vpa:
+  enabled: true
+  updateMode: InPlaceOrRecreate  # Off | Initial | Recreate | InPlaceOrRecreate | InPlace
+  controlledValues: RequestsOnly  # RequestsOnly | RequestsAndLimits
+
+# --- IdP provider selection ---
+# One block per supported provider; idp.provider selects the active one. The
+# endpoints below are placeholders: set those of your IdP. login/issuer URLs
+# are browser-facing, redeem/jwks/introspect may be in-cluster addresses.
+# introspectUrl is optional: about once a minute Scout asks it whether the
+# sign-in still holds, and ends the session if not. Scout sends no client
+# credentials, which Dex accepts. Leave it empty for a provider that wants them:
+# Keycloak refuses such a request, so nothing is checked, and Authentik answers
+# that no sign-in holds, so nobody gets in.
+idp:
+  provider: dex  # dex | keycloak | authentik | oidc (any other OIDC provider)
+
+  dex:
+    issuerUrl: "https://dex.example.com/dex"
+    # Browser-facing
+    loginUrl: "https://dex.example.com/dex/auth"
+    # Internal (pod-to-pod)
+    redeemUrl: "http://dex.dex.svc.cluster.local:5556/dex/token"
+    jwksUrl: "http://dex.dex.svc.cluster.local:5556/dex/keys"
+    introspectUrl: "http://dex.dex.svc.cluster.local:5556/dex/token/introspect"
+    clientId: "REPLACE_WITH_OIDC_CLIENT_ID"
+    clientSecret: "REPLACE_WITH_OIDC_CLIENT_SECRET"
+    # Optional provider-specific claim names override scout.config.oidc below.
+    emailClaim: ""
+    groupsClaim: ""
+
+  keycloak:
+    issuerUrl: "https://keycloak.example.com/realms/vorpilot"
+    loginUrl: "https://keycloak.example.com/realms/vorpilot/protocol/openid-connect/auth"
+    redeemUrl: "http://keycloak.keycloak.svc.cluster.local:8080/realms/vorpilot/protocol/openid-connect/token"
+    jwksUrl: "http://keycloak.keycloak.svc.cluster.local:8080/realms/vorpilot/protocol/openid-connect/certs"
+    introspectUrl: ""
+    clientId: "REPLACE_WITH_OIDC_CLIENT_ID"
+    clientSecret: "REPLACE_WITH_OIDC_CLIENT_SECRET"
+    emailClaim: ""
+    groupsClaim: ""
+
+  authentik:
+    issuerUrl: "https://authentik.example.com/application/o/vorpilot/"
+    loginUrl: "https://authentik.example.com/application/o/authorize/"
+    # Authentik derives the token issuer from this request's origin.
+    redeemUrl: "https://authentik.example.com/application/o/token/"
+    jwksUrl: "http://authentik-server.authentik.svc.cluster.local:9000/application/o/vorpilot/jwks/"
+    introspectUrl: ""
+    clientId: "REPLACE_WITH_OIDC_CLIENT_ID"
+    clientSecret: "REPLACE_WITH_OIDC_CLIENT_SECRET"
+    emailClaim: ""
+    groupsClaim: ""
+
+  # Any other OIDC provider whose ID token carries the user's email and groups.
+  # Take the endpoints from the provider's /.well-known/openid-configuration.
+  oidc:
+    issuerUrl: "https://idp.example.com"
+    loginUrl: "https://idp.example.com/authorize"
+    redeemUrl: "https://idp.example.com/token"
+    jwksUrl: "https://idp.example.com/keys"
+    introspectUrl: ""
+    clientId: "REPLACE_WITH_OIDC_CLIENT_ID"
+    clientSecret: "REPLACE_WITH_OIDC_CLIENT_SECRET"
+    emailClaim: ""
+    groupsClaim: ""
+
+# --- Gateway (Gateway API, its own LoadBalancer address) ---
+gateway:
+  className: eg  # GatewayClass of the Gateway API controller
+  hostname: vorp.example.com
+  # Envoy Gateway-specific resources: the EnvoyProxy that pins the proxy
+  # Deployment name (and its VPA), the HTTP/2 keepalive patch and the flow
+  # control policies of the UI listener below, and the agent ingress traffic
+  # policies. Set false for any other Gateway API controller; the Gateway and
+  # routes stay standard Gateway API.
+  envoyGateway:
+    enabled: true
+  # Port of the HTTPS listener. Some controllers bind a listener to one of
+  # their own entry points by port (e.g. Traefik: 8443 by default).
+  listenerPort: 443
+  # Standard Gateway API fields the controller carries over to the resources it
+  # creates for this Gateway, e.g. cloud load balancer annotations; addresses
+  # requests specific addresses ([{type: IPAddress, value: 203.0.113.10}]).
+  infrastructure:
+    annotations: {}
+    labels: {}
+  # ⚠️ Envoy Gateway turns these addresses into the proxy Service's externalIPs,
+  # which clusters with DenyServiceExternalIPs refuse (GKE: "Use of external IPs
+  # is denied by admission control") — the Gateway then never gets an address.
+  # There, pin the address with envoyService.loadBalancerIP instead.
+  addresses: []
+  # The proxy's Service (Envoy Gateway only): loadBalancerIP,
+  # loadBalancerSourceRanges, externalTrafficPolicy, annotations.
+  # externalTrafficPolicy is Cluster unless set: every node is a load balancer
+  # backend, so the hub does not depend on which nodes run a proxy replica or
+  # stay in the load balancer. Local keeps the client's address — shown only as
+  # a kubectl token's last-used address and in the proxy's access log — but
+  # leaves the nodes with a replica as the only backends: with one replica, or
+  # both on one node, losing that node takes the hub down.
+  envoyService: {}
+  # Proxy replicas (Envoy Gateway only), spread over nodes, with a disruption
+  # budget. The proxy is the whole way in to the UI and kubectl.
+  replicas: 2
+  # Envoy Gateway creates the proxy Deployment in its own (controller)
+  # namespace, so the proxy VPA goes there. The default is the namespace of
+  # Envoy Gateway's own install instructions.
+  controllerNamespace: envoy-gateway-system
+  # Proxy pod: envoy + shutdown-manager containers; bounds apply to both.
+  vpa:
+    enabled: true
+    minAllowed: {cpu: 10m, memory: 32Mi}
+    maxAllowed: {cpu: "2", memory: 1Gi}
+  # HTTP/2 PING keepalive toward browser and port-forward clients on the UI/PF
+  # listener, so a vanished client releases its streams and Scout PF slots in
+  # about interval+timeout instead of ~15 min of TCP retransmission, close to
+  # the port-forward client's own keepalive and send bound (30s each). Set in
+  # the listener's ClientTrafficPolicy (vorp-gateway-traffic, with the windows
+  # below); the timeout must be below the interval.
+  clientKeepalive:
+    enabled: true
+    interval: 30s
+    timeout: 29s
+  # HTTP/2 flow control of the UI/PF listener (client) and of its route to the
+  # internal Envoy (backend). Envoy Gateway's defaults (64Ki per stream, 1Mi per
+  # connection, 32Ki buffer) cap one stream at window / round trip: ~2 MiB/s at
+  # 30 ms for a port-forward upload or a file upload. 1Mi streams give ~33 MiB/s
+  # at 30 ms. Window sizes take 65535 bytes to 2047Mi, buffers up to 4095Mi;
+  # quantities are bytes with Ki/Mi suffixes.
+  #
+  # Proxy memory, per proxy replica: an idle client connection costs ~38Ki, so
+  # connectionLimit (0 removes it) is cheap to set high; a connection that is
+  # not drained holds up to about connectionWindow + bufferLimit of request
+  # data, and each response stream its client stops reading up to about
+  # bufferLimit + backend.streamWindow (up to 100 streams per connection).
+  # idleTimeout closes connections without requests, so idle connections
+  # cannot hold the limit for long; the application's clients keep streams
+  # open while in use and reconnect when needed.
+  #
+  # The client policy (vorp-gateway-traffic, also carrying clientKeepalive)
+  # targets the vorp-https listener and replaces any ClientTrafficPolicy of
+  # yours on the whole vorp-gateway for it; the backend policy merges into a
+  # BackendTrafficPolicy of yours on the Gateway. With your own policy on
+  # vorp-https set enabled: false here AND clientKeepalive.enabled: false (the
+  # chart renders the client policy while either is on), and put the windows,
+  # http2.connectionKeepalive and headers.withUnderscoresAction: DropHeader
+  # there: with flowControl on, the client policy also drops
+  # request headers whose name has an underscore (Envoy Gateway's default
+  # refuses the request; the internal Envoy drops them too).
+  # Envoy Gateway only: set the same windows on other controllers by their own
+  # means.
+  flowControl:
+    enabled: true
+    client:
+      streamWindow: 1Mi
+      connectionWindow: 4Mi
+      bufferLimit: 1Mi
+      connectionLimit: 8192
+      idleTimeout: 5m
+    backend:
+      streamWindow: 1Mi
+      connectionWindow: 16Mi
+      bufferLimit: 1Mi
+
+# --- TLS certificate ---
+clusterIssuerName: letsencrypt  # cert-manager ClusterIssuer of the certificate
+certificate:
+  # false: bring your own kubernetes.io/tls Secret named secretName in the
+  # release namespace; no Certificate is created and clusterIssuerName is
+  # unused. Switching from true, pick a new Secret name.
+  create: true
+  secretName: vorp-tls
+  dnsNames:
+  - vorp.example.com
+
+# --- Internal Envoy (app-level logic, ClusterIP) ---
+# No TLS — the UI Gateway (any Gateway API controller) terminates it.
+# Handles: gRPC-Web filter, ext_authz, ring-hash/leader routing.
+envoy:
+  image:
+    repository: envoyproxy/envoy
+    # The distroless build: no shell, runs as uid 65532 on a read-only root
+    # filesystem (the pod's securityContext). A Debian tag (vX.Y.Z) still runs
+    # but has no reason to; debug with `kubectl debug`, not `kubectl exec`.
+    tag: distroless-v1.39.6
+    digest: ""
+    pullPolicy: IfNotPresent
+  # More than one keeps the way in up through a node drain (a
+  # PodDisruptionBudget lets a drain take them one at a time; the replicas
+  # spread over nodes). Also oauth2Proxy.replicas and frontend.replicas.
+  replicas: 2
+  # A JSON line per request on stdout, for the UI listener and for kubectl's
+  # /kube/: time, method, path without its query string (not for /kube/,
+  # whose paths name namespaces and objects), protocol, HTTP status, response
+  # flags, duration, bytes in and out, the upstream pod. gRPC codes are in
+  # Scout's own access log (scout.accessLog).
+  accessLog: true
+  port: 8080  # plain HTTP, no TLS
+  resources:
+    requests:
+      memory: "48Mi"
+      cpu: "30m"
+  vpa:
+    enabled: true
+    minAllowed: {cpu: 10m, memory: 24Mi}
+    maxAllowed: {cpu: "1", memory: 512Mi}
+
+# --- OIDC ---
+# ext_authz → oauth2-proxy. Every Server runs behind this perimeter: false
+# fails the render. The key stays for old values files.
+oidc:
+  enabled: true
+  # Optional defense-in-depth verification in internal Envoy. Scout verification
+  # remains mandatory on every hub regardless of this flag.
+  edgeJwtAuthn: false
+  # Optional PEM certificates appended to system trust for Scout, internal Envoy,
+  # and oauth2-proxy (Envoy gets one file with both, made by the Scout image).
+  caBundle: ""
+
+# --- oauth2-proxy (the OIDC perimeter, every deployment) ---
+# IdP-specific URLs are derived from idp.provider config above.
+oauth2Proxy:
+  image:
+    repository: quay.io/oauth2-proxy/oauth2-proxy
+    tag: v7.15.6
+    digest: ""
+    pullPolicy: IfNotPresent
+  replicas: 2  # see envoy.replicas
+  port: 4180
+  resources:
+    requests:
+      memory: "32Mi"
+      cpu: "20m"
+  vpa:
+    enabled: true
+    minAllowed: {cpu: 10m, memory: 16Mi}
+    maxAllowed: {cpu: 500m, memory: 256Mi}
+  # Secret in the release namespace holding the keys client-secret (the IdP
+  # client secret) and cookie-secret. Empty: the chart makes one from
+  # idp.<provider>.clientSecret and config.cookieSecret. oauth2-proxy reads
+  # both from the Secret, never from its command line; after replacing an
+  # existing Secret, restart oauth2-proxy.
+  existingSecret: ""
+  # Extra oauth2-proxy flags for a provider's needs (see the IdP recipes),
+  # e.g. ["--code-challenge-method=S256"]. A flag the chart already sets is
+  # refused. Not --insecure-oidc-allow-unverified-email: Scout refuses a token
+  # with email_verified=false anyway, and the UI then reloads endlessly.
+  extraArgs: []
+  config:
+    # Placeholder — MUST be replaced (unless existingSecret is set).
+    # Generate with: openssl rand -base64 32 | tr '+/' '-_'
+    cookieSecret: "REPLACE_WITH_OPENSSL_RAND_BASE64_32"
+    # How often oauth2-proxy renews the tokens with the IdP. Must be well below
+    # the lifetime of the IdP's ID tokens: Scout refuses an expired one, and a
+    # request made just before a late refresh signs the user out. 1m suits
+    # tokens of a few minutes (Keycloak: 5 minutes by default); with long-lived
+    # tokens (Dex: 24 hours) a longer refresh saves IdP calls, and group
+    # changes then reach VorPilot that much later. A failed refresh leaves the
+    # session alive until its ID token expires: keep that lifetime to hours.
+    cookieRefresh: "1m"
+    # Lifetime of the per-sign-in CSRF cookie (one per attempt, read only by
+    # the callback); a signed-in session is unaffected. Longer keeps more of
+    # them in a browser that retries sign-in. 15m is oauth2-proxy's default.
+    cookieCsrfExpire: "15m"
+    # The hub's address as browsers open it, port included unless it is 443:
+    # port forwards are sent to the same port.
+    redirectUrl: "https://vorp.example.com/oauth2/callback"
+    scope: "openid email groups profile offline_access"
+    # Entry gate — comma-separated IdP groups allowed past the login wall.
+    # Empty (default) = no gate, any authenticated identity passes.
+    # Non-empty = OR semantics; user must belong to AT LEAST ONE listed group.
+    # Group changes in the IdP propagate within one cookieRefresh interval.
+    # Rejected users see an English "Access denied" page with a Sign-out button.
+    # NOTE: case-sensitive. Match exactly how the IdP emits the `groups` claim.
+    allowedGroups: ""
+    # Skips TLS verification of the IdP. Only for a test IdP whose certificate
+    # cannot be trusted otherwise — prefer adding its CA to oidc.caBundle.
+    providerTlsInsecureSkipVerify: false
+
+# --- Scout ---
+scout:
+  # This chart installs VorPilot Server only; true fails the render.
+  # Server CE is installed with the open core's own chart, vpce. The key stays
+  # so values files that still set it get that message.
+  ce: false
+  # Chart sources for the Helm releases pages (newer chart versions, upgrades).
+  # Admins add more in the Admins area (Chart sources), kept in the Secret
+  # scout-helm-sources; with neither, Scout makes no outbound chart request at
+  # all. Scout reaches only the sources' hosts for indexes and tags, and none
+  # that resolves to an internal address unless the source sets allowInternal
+  # (an in-cluster repository);
+  # chart archives may also come from public hosts the index or registry
+  # names (GitHub releases, a CDN). A private source names a Secret in this
+  # namespace with keys username and password (credentialsSecret): the chart
+  # lets Scout get those Secrets by name. Credentials never go in the URL.
+  # A cloud's metadata addresses stay out of reach even with allowInternal.
+  # Example:
+  #   helmSources:
+  #     - {name: bitnami, kind: oci, url: oci://registry-1.docker.io/bitnamicharts}
+  #     - {name: internal, kind: http, url: http://charts.charts.svc:8080, allowInternal: true}
+  #     - {name: private, kind: http, url: https://charts.example.com, credentialsSecret: charts-example-creds}
+  helmSources: []
+  # The chart sources admins add in the Admins area.
+  helmSourcesAdmin:
+    # Lets admins mark such a source allowInternal (a repository inside the
+    # cluster or your network). Off: those sources reach public addresses
+    # only, and one saved with the mark is used without it. A cloud's metadata
+    # service stays out of reach either way.
+    allowInternal: false
+  # Artifact Hub (artifacthub.io): "Install chart" also searches the public
+  # catalog and installs a chart it lists from the repository the catalog
+  # names — public addresses only, never with credentials. On here, it is on
+  # whatever the Admins area says; off, admins can still turn it on there
+  # (Chart sources). Leave both off where the hub has no way out to the
+  # internet.
+  artifactHub:
+    enabled: false
+  image:
+    repository: ghcr.io/vortilis/vorpilot-scout
+    # Empty: the chart's appVersion.
+    tag: ""
+    # Optional: also pin the image by digest (rendered as repository:tag@digest).
+    digest: ""
+    pullPolicy: IfNotPresent
+  port: 50051
+  # How long a stopping Scout keeps serving after SIGTERM — it hands the leader
+  # Lease to another replica first — so Envoy stops sending it requests before
+  # it shuts down. A duration with a unit, below the pod's 30s termination grace
+  # period (the schema refuses more).
+  shutdownDelay: "5s"
+  # The health server's port: /readyz/leader answers 200 on the replica that
+  # holds the leader Lease. The internal Envoy health-checks every Scout pod on
+  # it once a second and sends leader-only calls to that replica, so a
+  # leadership move reaches Envoy within about a second.
+  healthPort: 8081
+  # Seconds a new Scout pod stays Ready before a rollout stops an old one (a
+  # rollout replaces one pod at a time). The internal Envoy learns pod addresses
+  # through cluster DNS — up to ~8s late with CoreDNS defaults, counting the
+  # first health check; a new pod that becomes the leader before Envoy knows it
+  # leaves leader-only calls failing until it does. Raise it if a DNS cache in
+  # between holds answers longer (a node-local DNS cache, kube-dns, a raised
+  # CoreDNS TTL). Each rollout step takes this much longer.
+  minReadySeconds: 10
+  # Five replicas by default (modes vpa/none; under hpa the HPA bounds below
+  # decide): per-cluster routing (consistent hash of x-cluster-id) then spreads
+  # clusters over several followers besides the leader. A PodDisruptionBudget (maxUnavailable 1) lets drains
+  # take replicas one at a time.
+  replicas: 5
+  # Scout scaling strategy — exactly one of:
+  #   vpa  — fixed `replicas`, requests tuned by the VPA (scout.vpa bounds);
+  #          requires vpa.enabled=true
+  #   hpa  — replica count from the HPA below; `replicas` ignored
+  #   none — fixed `replicas`, fixed requests
+  # VPA and HPA are mutually exclusive: HPA targets are a percentage of
+  # requests, so a VPA rewriting requests would drive the replica count.
+  autoscaling:
+    mode: vpa
+    minReplicas: 2
+    maxReplicas: 5
+    targetCPU: 70
+    targetMemory: 80
+    behavior:
+      scaleUp:
+        stabilizationWindowSeconds: 120
+        policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 60
+      scaleDown:
+        stabilizationWindowSeconds: 600
+        policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 120
+  resources:
+    requests:
+      memory: "192Mi"
+      cpu: "100m"
+  # Active when autoscaling.mode=vpa (no separate enabled flag). The memory
+  # floor matters: informer caches grow with the watched cluster, and a VPA
+  # fed by an idle period must not shrink Scout below its working set.
+  vpa:
+    minAllowed: {cpu: 50m, memory: 128Mi}
+    maxAllowed: {cpu: "2", memory: 4Gi}
+  # Dedicated remote port-forward runtime.
+  # The chart always reuses scout.image so the main and PF runtimes stay on
+  # one protocol-compatible release. Required: enabled=false is refused at
+  # render (vorpf cannot reach a session on the
+  # main Scout behind the perimeter).
+  portForward:
+    enabled: true
+    # The readiness probe's port (/readyz/port-forward and nothing else).
+    healthPort: 8081
+    # The debug server's port, used only with scout.config.debugEnabled.
+    debugPort: 9090
+    # Shared Scout API/PF runtime limits. The PF runtime is single-replica;
+    # keep the owner cap at or below the process-wide cap. Changing any
+    # value rolls Scout and scout-pf, terminating active remote PF sessions.
+    # Legacy --reuse-values releases without this object retain Scout's
+    # built-in 256/16/32 defaults without a no-op PF rollout.
+    limits:
+      maxRemoteSessions: 256
+      maxSessionsPerOwner: 16
+      # TCP connections one port-forward session carries at once (1-1024).
+      # Each costs scout-pf up to a 1 MiB window of buffered data and opens
+      # its own stream to the cluster's API server (or the agent tunnel).
+      # vorpf 0.4.3 and later hold a connection over the limit until a slot
+      # frees, so raise it for clients that keep many connections open, not
+      # for bursts.
+      maxConnectionsPerSession: 32
+    resources:
+      requests:
+        memory: "128Mi"
+        cpu: "75m"
+    vpa:
+      enabled: true
+      minAllowed: {cpu: 25m, memory: 64Mi}
+      maxAllowed: {cpu: "1", memory: 1Gi}
+    authority:
+      port: 50052
+      audience: "vortilis-scout-pf-authority"
+      tokenExpirationSeconds: 600
+      tls:
+        # When true, cert-manager creates a private chart-local CA and server
+        # certificate. Set false to provide both named Secrets externally.
+        create: true
+        serverSecretName: scout-pf-authority-tls
+        caSecretName: scout-pf-authority-ca
+        caKey: tls.crt
+        # Empty derives scout-pf-authority-svc.<namespace>.svc.
+        serverName: ""
+  # kubectl access through the hub: users download a kubeconfig from Settings and
+  # reach agent clusters and direct clusters with static credentials through
+  # scout-kube-proxy, with the same permissions as in the UI. Who may use kubectl
+  # on which cluster is set in Admins area → Cluster visibility (admins only by
+  # default).
+  kubeAccess:
+    enabled: true
+    replicas: 2
+    port: 8080
+    # The internal Envoy's kubectl listener (HTTP/1.1, /kube/ only).
+    envoyPort: 8081
+    # The CRDs of tokens and grants, one per cluster: rendered unless another
+    # release (vorpilot-crds, another hub) owns them. false under GitOps on a
+    # cluster with several hubs.
+    crd:
+      create: true
+    # PEM bundle of the hub certificate's CA when it is not publicly trusted;
+    # it goes into the kubeconfigs users download.
+    caBundle: ""
+    # Per replica: concurrent requests and long-lived streams (watch, logs -f,
+    # exec, port-forward) of one user, and long-lived streams of the replica.
+    # Sized for GUI clients (Lens, Headlamp, k9s), which keep tens of watches
+    # per open cluster. Requests reach the replicas through the Service, one
+    # connection at a time, so a user gets about limits x replicas, unevenly:
+    # one replica may refuse while another has room.
+    limits:
+      requestsPerUser: 256
+      streamsPerUser: 128
+      streams: 2048
+    # How many proxies of your edge add to X-Forwarded-For: the entry this far
+    # from the right end is the client address shown in the token list. One, the
+    # last entry, for the chart's Gateway; add one per proxy you put in front.
+    trustedProxyHops: 1
+    # How long a kubectl stream may stay silent at the Gateway before it is
+    # closed (Envoy Gateway's default is 5m). Applies to the whole UI listener.
+    streamIdleTimeout: 1h
+    # Connections from the Gateway to the internal Envoy's kubectl port and on
+    # to kube-proxy: both hops are HTTP/1.1, every concurrent request holds
+    # one. Must be at least replicas x (limits.streams + limits.requestsPerUser),
+    # streams plus room for short requests (checked at render); past this cap
+    # Envoy refuses with a bare 503 what kube-proxy would admit. About 45 KiB
+    # each in the internal Envoy.
+    maxConnections: 6144
+    resources:
+      requests:
+        memory: "128Mi"
+        cpu: "50m"
+    vpa:
+      enabled: true
+      minAllowed: {cpu: 25m, memory: 64Mi}
+      maxAllowed: {cpu: "2", memory: 1Gi}
+  # Users' groups from your own reconciler: a UserGroups object
+  # (identity.vortilis.com) per user in the hub namespace sets the user's
+  # groups for the whole hub — the UI, cluster visibility, admin permissions, the
+  # permissions on clusters and kubectl — instead of the identity provider's,
+  # and can turn kubectl off for the user. It works with an identity provider
+  # that sends no groups at all.
+  # Whoever may write these objects decides every user's permissions on every
+  # cluster: grant it like hub admin. On, the chart installs the CRD and lets
+  # the hub read the objects. The reconciler needs a Role of yours in the hub
+  # namespace: get, list, watch, create, update, patch and delete on usergroups
+  # of the API group identity.vortilis.com. The CRD is rendered unless another
+  # release (vorpilot-crds, another hub) owns it; crd.create false under GitOps
+  # with several hubs.
+  userGroups:
+    enabled: false
+    crd:
+      create: true
+  # Kubeconfig of the clusters Scout reaches directly, delivered via a Secret
+  # (gzipped) and an init-container that decompresses it into a tmpfs emptyDir
+  # mounted at /etc/scout/kubeconfig. The Secret is NOT managed by this chart:
+  # create it before installing, and after replacing it restart what reads it at
+  # start: the Deployments scout, scout-pf and scout-kube-proxy.
+  kubeconfig:
+    secretName: scout-kubeconfig
+    secretKey: kubeconfig.gz
+    # Google's mirror of Docker Hub official images: no Docker Hub pull limits.
+    decompressImage: mirror.gcr.io/library/busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+    sharedSizeLimit: 8Mi
+  # Prometheus metrics of the hub on a port of their own, /metrics only: Scout,
+  # scout-pf, the agent tunnel gateway and scout-kube-proxy (requests, Kubernetes
+  # API calls and cluster sizes by cluster, users, sessions, tunnels, Go runtime,
+  # informer caches), Envoy (its /stats/prometheus, served as /metrics; the
+  # admin interface stays on loopback) and oauth2-proxy. Off by default.
+  metrics:
+    enabled: false
+    port: 9091
+    # NetworkPolicy peers allowed to scrape the port, e.g. your monitoring namespace:
+    #   - namespaceSelector:
+    #       matchLabels:
+    #         kubernetes.io/metadata.name: monitoring
+    # Empty: no rule is added, so with the chart's NetworkPolicies on nobody can
+    # scrape. Envoy has a policy of its own only while metrics are on: it closes
+    # this port, its UI and kubectl ports stay open to every source.
+    allowFrom: []
+    # Add prometheus.io/scrape, /port and /path annotations to the pods.
+    podAnnotations: false
+    # Detailed timings (SCOUT_PERF_DETAIL): "true", "false", or "" for Scout's
+    # default (off in published builds).
+    perfDetail: ""
+    # How often the leader counts each cluster's nodes, pods and namespaces for
+    # scout_cluster_size (SCOUT_CLUSTER_SIZE_INTERVAL; one small list request per
+    # resource). "" for Scout's default, 10m; at least 1m.
+    clusterSizeInterval: ""
+    # A PodMonitor (Prometheus Operator) that scrapes every pod above. Needs the
+    # monitoring.coreos.com CRDs. labels: added to the PodMonitor, for a
+    # Prometheus that selects monitors by label.
+    podMonitor:
+      enabled: false
+      interval: 30s
+      labels: {}
+    # A PrometheusRule with the hub's alerts: a pod not scraped, unhealthy
+    # clusters, seats exhausted, recovered panics, server errors, a cluster's
+    # Kubernetes API failing.
+    prometheusRule:
+      enabled: false
+      labels: {}
+  # Access log: one line per request in Scout's log (log_type ACCESS): the
+  # call, the cluster, the result, the duration and user_hash, a keyed hash of
+  # the user (HMAC-SHA256), never the user's name. The streams of the UI log
+  # when they open and when they close. Independent of metrics.
+  accessLog:
+    enabled: true
+    # The Secret of the hash key (key "key", at least 16 bytes). Empty: the
+    # chart makes scout-access-log-key once and keeps it (it reads the key back
+    # on upgrade and keeps the Secret on uninstall). A tool that renders without
+    # the cluster (Argo CD, helm template) would make a new key every time:
+    # create the Secret yourself and name it here.
+    existingSecret: ""
+  # Limits of a user who can read only some namespaces. Unset: Scout's
+  # defaults (50, 500, 5m). VorPilot admins see the values in use in
+  # Admins area > Global variables. To go back to Scout's default, drop the
+  # key from your values (or set it to null) and upgrade with
+  # --reset-then-reuse-values: with --reuse-values Helm renders the previous
+  # release's values as defaults, so a removed key keeps its old value.
+  # accessScope:
+  #   # Namespaces an "All namespaces" list shows, one watch each.
+  #   maxNamespaces: 50
+  #   # Namespaces checked when working out which ones a user may read.
+  #   maxCandidates: 500
+  #   # How long a user's list of readable namespaces is reused.
+  #   refreshTTL: "5m"
+  config:
+    port: "50051"
+    home: "/tmp"
+    # Every Scout process of the hub (scout, scout-pf, scout-kube-proxy,
+    # tunnel gateway). Successful API calls are logged only at DEBUG.
+    logLevel: "INFO"
+    # json (one object per line, for log collectors), text, or colored (the
+    # console layout with ANSI color codes — the format before json).
+    logFormat: "json"
+    logOutput: "stdout"
+    # "true" serves profiles (pprof) and the process's state, sessions included,
+    # on port 9090 of scout and scout-pf, without a sign-in. The chart's
+    # NetworkPolicies let no pod reach it; use kubectl port-forward, and turn it
+    # off afterwards.
+    debugEnabled: "false"
+    # Periodic check that each open list matches Scout's cache; events Scout
+    # fails to deliver are re-sent within seconds regardless. "0" — only then.
+    subscriptionRepairInterval: "5m"
+    # Who a user's lists read as. "relevant": the user's groups that the
+    # cluster's RoleBindings/ClusterRoleBindings name, shared by everyone with
+    # the same named groups. "token": every group of the token, one copy per
+    # user — for clusters whose list rights do not come from RBAC alone
+    # (an authorization webhook denying by group, rights by user name).
+    informerIdentity: "relevant"
+    kubeconfig: "/etc/scout/kubeconfig"
+    # Required, no default: VorPilot admins (comma-separated groups of your
+    # identity provider, as its groups claim names them). They get the Admins
+    # area. With "Bind the hub's groups on this cluster" in "Connect a cluster"
+    # they also get cluster-admin on that agent cluster; nothing else binds them.
+    adminGroups: ""
+    # Prefix Scout puts on every group it impersonates on a cluster
+    # (`admins` → `vorpilot:admins`), so cluster bindings made for VorPilot
+    # users never match a cluster's own groups. Empty: groups as they are.
+    # Cluster bindings must use the same prefix — the "Connect a cluster"
+    # command sets it for agents; vorpilot-rbac-bootstrap takes it as
+    # impersonatedGroups.groupPrefix.
+    impersonateGroupPrefix: "vorpilot:"
+    # Comma-separated groups that "Connect a cluster" binds to ClusterRole view
+    # on an agent cluster when the admin asks for the hub's groups there.
+    # Grants nothing inside VorPilot. Empty by default: no viewer groups.
+    viewerGroups: ""
+    # Once a day the hub asks api.vortilis.com whether a newer version exists and
+    # for our announcements to admins. It sends its version and whether it has a
+    # license key in force, nothing that says which hub it is; admins see the
+    # answer in a line at the top. A hub that
+    # cannot get out works the same, and one with an air-gapped license does not
+    # ask. false turns it off.
+    updateCheck: true
+    sessionTTL: "15m"
+    introspectionTimeout: "5s"
+    oidc:
+      # Empty audience resolves to the active provider clientId. A non-empty CSV
+      # is a migration allow-list and must include that current clientId.
+      audience: ""
+      emailClaim: "email"
+      groupsClaim: "groups"
+      tokenCacheTtl: "2m"
+      tokenCacheSize: 10000
+  # Always "true" for this chart. The hub works without a license too, for up to
+  # 10 users at a time; a license raises the limit (Admins area → License).
+  licensingRequired: "true"
+  licensing:
+    # Keep licensing out of the UI (VorPilot Server): Admins area → License
+    # is hidden from everyone, and nothing warns about a license that is ending
+    # or not in force (the scout_license_not_in_force metric still does). For
+    # deployments where licensing means nothing to the users, such as a
+    # test rollout. Only what the UI shows changes: the license is
+    # checked and gives its seats as before. To enter or renew one, set false, do it in
+    # Admins area → License, then set true again; each change restarts the
+    # Scout processes (their settings change).
+    uiHidden: false
+
+# --- Cluster agents: registry, enrollment and the tunnel gateway ---
+# Agents connect clusters to this hub through an outbound tunnel.
+agents:
+  enabled: false
+  # The registrations' CRD, one per cluster: with create true it is rendered
+  # unless another release (vorpilot-crds, another hub) owns it.
+  crd:
+    create: false
+  # Durable registry data, isolated from product credentials. One hub per
+  # registry namespace: a second hub in the cluster sets its own (the chart and
+  # the gateway refuse another hub's). Kept on uninstall when created here.
+  registry:
+    namespace: vorp-agent-registry
+    createNamespace: false
+  # The agent chart in the "Connect a cluster" commands: a chart directory,
+  # repo/chart or oci:// reference — one shell word. Empty: the agent chart of
+  # this release's own version, oci://ghcr.io/vortilis/charts/vorpilot-agent,
+  # so agents and hub stay on one version. Set it for a mirror.
+  install:
+    chartRef: ""
+    # Pull Secrets the agent's pod uses on its cluster (the agent runs the
+    # hub's Scout image): the "Connect a cluster" command passes their names
+    # to the agent chart. The Secrets are not copied — create them on each
+    # agent's cluster, in the agent's namespace, first. Each entry a name or
+    # {name: <Secret>}.
+    imagePullSecrets: []
+  gateway:
+    # Replicated connectivity: every agent keeps one tunnel connection to every
+    # replica and any replica serves any dial. Each replica therefore holds
+    # every agent's connection (maxLiveClusters, memory and the limits below
+    # are per replica), and the agent ingress carries agents x (1 control +
+    # replicas tunnel connections). Each replica counts the ready replicas and
+    # tells the agents, so changing it restarts nothing. 3 survives the loss of
+    # one replica during a rollout.
+    replicas: 3
+    # A new replica stays Ready this long before the rollout stops the next old
+    # one, so agents connect to the new replica — each agent tries one
+    # connection at a time, a refused duplicate again within seconds — before
+    # the next old one drains.
+    minReadySeconds: 30
+    # Agent replicas per cluster the control and ingress limits below are
+    # sized for: each is a separate agent instance with one control connection
+    # and a tunnel connection to every gateway replica. Must stay below
+    # maxInstancesPerCluster (a rolling agent update adds a surge instance).
+    agentReplicas: 1
+    # The gateway pings every agent connection and drops one that does not
+    # answer within time + timeout: a half-open agent stops taking dials and
+    # its reconnect gets in.
+    agentKeepalive:
+      time: 30s
+      timeout: 20s
+    podAnnotations: {}
+    port: 50053
+    # Agent control is exposed externally only when ingress.enabled=true.
+    bootstrapPort: 50054
+    # Probes (/healthz, /readyz); a gateway that may not serve yet (another
+    # hub's registry, older CRDs) stays up, not ready, and says why.
+    healthPort: 8081
+    # External entry for agents: control and tunnel, each its own DNS name on
+    # port 443, TLS passed through to the gateway untouched (agents verify the
+    # hub and authenticate with mTLS or an enrollment token). Browser OIDC and
+    # gRPC-Web never take this path.
+    ingress:
+      enabled: false
+      controlHostname: ""
+      tunnelHostname: ""
+      # gateway: a Gateway API Gateway with a TLS passthrough listener and two
+      #   TLSRoutes routing by SNI (needs TLSRoute v1: Gateway API 1.5 or
+      #   later, standard channel included).
+      # loadBalancer: two Services of type LoadBalancer straight to the
+      #   gateway pods — control and tunnel, one address each, both on 443; no
+      #   Gateway API involved. Point each DNS name at its Service's address.
+      mode: gateway
+      # gateway mode: port of the TLS listener (see gateway.listenerPort) and
+      # the standard Gateway infrastructure/addresses fields.
+      listenerPort: 443
+      infrastructure:
+        annotations: {}
+        labels: {}
+      # Same caveat as gateway.addresses: refused where externalIPs are denied
+      # (GKE); use envoyService.loadBalancerIP there.
+      addresses: []
+      # The proxy's Service (Envoy Gateway only): loadBalancerIP,
+      # loadBalancerSourceRanges, externalTrafficPolicy (Cluster unless set, see
+      # gateway.envoyService; nothing uses an agent's address), annotations.
+      envoyService: {}
+      # gateway mode: proxy replicas (Envoy Gateway only), as gateway.replicas.
+      # Every agent's tunnels go through them.
+      replicas: 2
+      # loadBalancer mode. Keep externalTrafficPolicy Cluster with an L2
+      # announcer (MetalLB L2, kube-vip): Local sends all traffic to one node
+      # and an agent then cannot reach the gateway replicas on other nodes.
+      # The load balancer must pass TCP through (no TLS termination, no PROXY
+      # protocol).
+      loadBalancer:
+        loadBalancerClass: ""
+        loadBalancerSourceRanges: []
+        externalTrafficPolicy: Cluster
+        # A LoadBalancer Service also opens a NodePort on every node, and
+        # loadBalancerSourceRanges does not filter it. false: no NodePorts —
+        # for an L2 announcer (MetalLB, kube-vip) or a cloud balancer that
+        # targets the pods; keep true for one that targets nodes. An existing
+        # Service keeps its NodePorts until it is recreated.
+        allocateLoadBalancerNodePorts: true
+        control:
+          annotations: {}
+        tunnel:
+          annotations: {}
+      # gateway mode with Envoy Gateway: the settings below configure its
+      # proxy. Per Envoy proxy replica. At minimum maxControlConnections (every live
+      # agent's control channel plus bootstrap) and one tunnel per agent
+      # instance per gateway replica, plus reconnect headroom:
+      # (4096 + 1024) + 4096 x 3 + 7168 = 24576 for the defaults. Helm refuses
+      # less than maxControlConnections + maxLiveClusters x agentReplicas x
+      # agents.gateway.replicas (the tunnel gateway's, not this proxy's
+      # replicas above); raise it with any of them.
+      connectionLimit: 24576
+      # Operator-controlled rollout of only the dedicated agent Envoy proxy.
+      podAnnotations: {}
+      tcpIdleTimeout: 24h
+      tcpKeepalive:
+        idleTime: 5m
+        interval: 30s
+        probes: 3
+      vpa:
+        enabled: true
+        minAllowed: {cpu: 10m, memory: 32Mi}
+        maxAllowed: {cpu: "1", memory: 1Gi}
+    # The agent tunnel: every agent keeps one connection to every replica on
+    # agentPort, Scout one to every replica on scoutPort, and each connection
+    # to an agent cluster's Kubernetes API is one stream of each, joined by the
+    # gateway. Every stream has its own flow-control window, so a slow reader
+    # holds only its own stream.
+    tunnel:
+      enabled: true
+      agentPort: 50057
+      scoutPort: 50055
+      # Scout-side bound on connections through the tunnel, per Scout replica
+      # (not agent connections).
+      maxConnections: 4096
+      # Agent tunnel connections one gateway replica accepts at once: one per
+      # agent instance plus reconnects and connections being handed over at a
+      # certificate renewal. Helm refuses less than maxLiveClusters x
+      # agentReplicas. A connection over it waits until a slot frees.
+      maxAgentConnections: 5120
+      # How long a dial waits for the agent to connect to its Kubernetes API.
+      connectTimeout: 10s
+      # A stopping replica stops taking dials and lets the open streams finish
+      # this long; the Pod's termination grace covers it and
+      # agents.gateway.shutdownTimeout after it.
+      drainTimeout: 60s
+      # Flow-control window of every tunnel stream, in bytes (1 MiB): the most
+      # a stalled reader holds, and one stream's throughput is about window /
+      # round-trip time.
+      streamWindow: 1048576
+      # Streams on one agent connection and on one replica; a dial beyond
+      # either is refused before it is sent.
+      maxStreamsPerAgentConnection: 512
+      maxStreamsPerReplica: 8192
+      # A stream whose reader took nothing this long is closed; shorter pauses
+      # (a hidden browser tab) are only counted. "0" never closes one.
+      stalledReaderTimeout: 30m
+      # An agent connection that does not acknowledge a dial within this time
+      # takes no new dials until it does.
+      dialAckTimeout: 5s
+    # Route hosts name an agent registration in its certificate; they are not
+    # resolved anywhere.
+    routeDomain: vorp-agent.svc.cluster.local
+    watchRetryDelay: 1s
+    shutdownTimeout: 10s
+    maxLiveClusters: 4096
+    maxInstancesPerCluster: 16
+    snapshotPageSize: 16
+    maxMessageBytes: 4194304
+    enrollment:
+      registryRpcTimeout: 5s
+      # Per-Scout-replica private credential consumers are lazy and bounded.
+      accessCacheCapacity: 256
+      accessWatchRetryDelay: 1s
+      # Ceiling of the growing pause between attempts of an access credential
+      # watch that keeps failing (an agent whose credential expired): its
+      # cluster is re-read once per ceiling, and a new credential is picked up
+      # within it (each pause varies by up to a fifth either way). At most 5m;
+      # below accessWatchRetryDelay it means no growth: the pause stays the
+      # retry delay.
+      accessWatchRetryMaxDelay: 15s
+      credentialReconcileRetryDelay: 2s
+      credentialInformerRefreshTimeout: 15s
+      credentialSessionCloseTimeout: 5s
+      tokenDefaultTtl: 24h
+      tokenMaxTtl: 720h
+      tokenDefaultInstallations: 100
+      tokenMaxInstallations: 4096
+      tokenCleanupInterval: 15m
+      tokenCleanupPageSize: 100
+      # Connecting clusters from CI, without the UI: automation makes a random
+      # token and creates a Secret with it in agents.registry.namespace
+      #   metadata: generateName: enroll-, label
+      #     agents.vortilis.com/enrollment-request: "true", annotations
+      #     agents.vortilis.com/ttl (1h) and /installations ("1")
+      #   data: token, 32 to 256 characters
+      # The hub keeps the token's hash until it expires and deletes the Secret;
+      # the agent is installed with the same token. Admins area → Cluster agents
+      # shows the commands with this hub's settings.
+      # The chart adds a ValidatingAdmissionPolicy that refuses a wrong request
+      # at once, with the reason.
+      requests:
+        enabled: false
+        # Who may create requests: each {kind: ServiceAccount, name, namespace}
+        # on this cluster, {kind: User, name} or {kind: Group, name}. They get
+        # create on Secrets in the registry namespace, limited to requests by
+        # the policy, and can read nothing there. Whoever may do this connects
+        # clusters to the hub. Empty: only those who may create Secrets there
+        # already, such as a cluster admin.
+        subjects: []
+      recoveryReconcileTimeout: 5s
+      # Agent certificates renew at two thirds of their validity: with 14 days
+      # an agent rides out an outage of the hub of about 5 days on its own.
+      certificateTtl: 336h
+      certificateMaxTtl: 720h
+      # How long after its certificate expired an agent that could not reach
+      # the hub still renews it on its own, by proving its key, once it gets
+      # through (no token, no action on the agent's cluster). Later, or after
+      # Revoke or an agent CA key change, the agent needs Recover. "0" turns the
+      # renewal after expiry off; otherwise 1m to 8760h.
+      expiredRenewalGrace: 2160h
+      # Access-SA tokens rotate independently from the agent identity.
+      accessCredentialMaxTtl: 24h
+      # Two records per live instance preserve old/new overlap for retry-safe
+      # key rotation until the predecessor certificate expires.
+      maxCertificatesPerCluster: 32
+      maxCsrBytes: 16384
+      # Long-lived control TLS connections at one gateway replica's listener:
+      # one per agent instance (maxLiveClusters x agentReplicas — after other
+      # replicas fail, one replica may hold them all) plus bootstrap/reconnect
+      # headroom. Helm refuses less.
+      maxControlConnections: 5120
+      # The headroom above: room for agents that enroll or reconnect at once,
+      # not a limit of its own.
+      maxBootstrapConnections: 1024
+      bootstrapMaxMessageBytes: 262144
+      bootstrapShutdownTimeout: 10s
+    resources:
+      requests:
+        # Measured VPA target with both listeners: 84Mi.
+        memory: "96Mi"
+        cpu: "25m"
+    vpa:
+      enabled: true
+      minAllowed: {cpu: 10m, memory: 32Mi}
+      maxAllowed: {cpu: "1", memory: 1Gi}
+    tls:
+      # When false, provide all five named Secrets externally.
+      create: true
+      serverSecretName: scout-tunnel-gateway-tls
+      clientSecretName: scout-registry-client-tls
+      caSecretName: scout-tunnel-gateway-ca
+      caKey: tls.crt
+      serverName: ""
+      allowedClientUri: spiffe://vortilis.com/scout/registry-client
+      agentCaSecretName: scout-agent-ca
+      # Intentional CA-key replacement uses a CA-first state machine so the leaf
+      # cannot race cert-manager's Issuer refresh. In phase 1 set a new unique
+      # agentCaKeyRevision with agentCaRotateKey=true while preserving the old
+      # agentServerCertificateRevision and explicitly setting
+      # agentCaPreviousLeafRevision to that old revision. In phase 2 keep the CA
+      # revision, return agentCaRotateKey=false, and set
+      # agentServerCertificateRevision equal to it. Helm rejects every other
+      # revision/rotation combination. The agents' trust bundle has to carry
+      # the old and the new CA through the rotation.
+      agentCaKeyRevision: ""
+      agentCaRotateKey: false
+      agentCaPreviousLeafRevision: "-"
+      agentServerCertificateRevision: ""
+      agentServerSecretName: scout-agent-gateway-tls
+      agentServerName: ""
+
+# --- Frontend ---
+frontend:
+  replicas: 2  # see envoy.replicas
+  podAnnotations: {}
+  image:
+    repository: ghcr.io/vortilis/vorpilot-frontend
+    # Empty: the chart's appVersion.
+    tag: ""
+    # Optional: also pin the image by digest (rendered as repository:tag@digest).
+    digest: ""
+    pullPolicy: IfNotPresent
+  port: 80
+  resources:
+    requests:
+      memory: "24Mi"
+      cpu: "15m"
+  vpa:
+    enabled: true
+    minAllowed: {cpu: 5m, memory: 8Mi}
+    maxAllowed: {cpu: 200m, memory: 128Mi}
+
+# --- NetworkPolicy (per-component ingress isolation) ---
+# Declares intent — actual enforcement requires a NetworkPolicy-aware CNI
+# (Calico/Cilium/EKS netpol/etc.). On plain Flannel the manifests apply
+# successfully but allow-all behavior remains.
+#
+# Each toggle is independent. Disable a specific policy if your CNI does not
+# enforce netpol AND you want to skip the noise, or if you have a legitimate
+# direct-access pattern (e.g., curl-based smoke test against frontend dist).
+# scout-kube-proxy's policy has no toggle: it is there with kubectl access.
+#
+# Egress policies are NOT shipped — they depend on installation (IdP namespace,
+# K8s API endpoint, external HTTPS targets). Operator can add them via
+# separate manifests on top of this chart.
+networkPolicy:
+  scoutIngress:
+    enabled: true       # Scout :50051 reachable only from `app: envoy` in same ns
+  scoutPortForwardIngress:
+    enabled: true       # Scout PF :50051 reachable only from `app: envoy`
+  tunnelGatewayIngress:
+    enabled: true       # Registry :50053 reachable only from Scout, scout-pf and scout-kube-proxy
+  oauth2ProxyIngress:
+    enabled: true       # oauth2-proxy :4180 reachable only from `app: envoy`
+  frontendIngress:
+    enabled: true       # frontend :80 reachable only from `app: envoy` in same ns
+  envoyIngress:
+    enabled: true       # with scout.metrics.enabled: Envoy's metrics port only from metrics.allowFrom

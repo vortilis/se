@@ -1,0 +1,21 @@
+# buf.yaml — the workspace VorPilot Server's protocols are generated in:
+# this repository's proto tree (proto/) next to a copy of the core's
+# api/proto (core/), laid in a temporary directory with this
+# file, so its files can import the core's (scout/v1/common.proto). Only these
+# files are generated; the core generates its own. The generated code is
+# committed. To make it again, with $SE this repository, $CORE the core's
+# checkout (after npm ci in its frontend) and buf 1.32 or later:
+#
+#   tmp=$(mktemp -d) && cp "$SE"/scout/api/buf*.yaml "$tmp" && cp -R "$SE/scout/api/proto" "$tmp/proto"
+#   mkdir "$tmp/core" && cp -R "$CORE/api/proto/scout" "$tmp/core/scout" && cd "$tmp"
+#   buf generate proto --template buf.gen.go.yaml -o "$SE/scout"
+#   PATH="$CORE/frontend/node_modules/.bin:$PATH" \
+#     buf generate proto --template buf.gen.ts.yaml --path proto/scout/v1 -o "$SE/frontend"
+#
+# They keep the core's proto packages and file paths (scout.v1, scout.agent.v1,
+# scout.internal.v1): the gRPC method paths, the Envoy routes and installed
+# agents see no difference. Only go_package points into this repository.
+version: v2
+modules:
+  - path: proto
+  - path: core

@@ -1,0 +1,330 @@
+# Scout ServiceAccount + RBAC.
+# - ClusterRole: get kube-system namespace UUID (fingerprint)
+# - Role: Secret "scout-license"
+# - Role: Leases (leader election)
+# - Role: Pods get/patch (leader label on own pod)
+# - Role: Secret "scout-cluster-visibility"
+# - Role: Secret "scout-helm-sources" (the Admins area's chart sources)
+# - Role: Secret "scout-update-check" (the daily update check)
+# - Role: the chart sources' credentials Secrets (when sources name any)
+# - Role: kubectl access tokens and grants (kubeAccess on)
+# - Role: UserGroups, read and status (scout.userGroups on)
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: scout
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout
+    {{- include "vorp.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+# Cluster-scoped — release name plus a hash of namespace/release, so several
+# hubs coexist in one cluster, same-named releases in two namespaces too.
+# Renamed on upgrade: Helm creates the new binding before it deletes the old.
+metadata:
+  name: {{ include "vorp.fingerprintRBACName" (list . "scout") }}
+  labels:
+    app: scout
+    {{- include "vorp.labels" . | nindent 4 }}
+rules:
+- apiGroups: [""]
+  resources: ["namespaces"]
+  resourceNames: ["kube-system"]
+  verbs: ["get"]
+# Scout serves only once the CRDs of what it writes fit its version (their
+# schema revision, or their schema).
+- apiGroups: ["apiextensions.k8s.io"]
+  resources: ["customresourcedefinitions"]
+  resourceNames: ["kubeaccesstokens.kubeaccess.vortilis.com", "kubeaccessgrants.kubeaccess.vortilis.com", "usergroups.identity.vortilis.com"]
+  verbs: ["get"]
+{{- if eq (include "vorp.portForwardEnabled" .) "true" }}
+- apiGroups: ["authentication.k8s.io"]
+  resources: ["tokenreviews"]
+  verbs: ["create"]
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "vorp.fingerprintRBACName" (list . "scout") }}
+  labels:
+    app: scout
+    {{- include "vorp.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "vorp.fingerprintRBACName" (list . "scout") }}
+subjects:
+- kind: ServiceAccount
+  name: scout
+  namespace: {{ .Values.namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: scout-license-storage
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout
+    {{- include "vorp.labels" . | nindent 4 }}
+rules:
+- apiGroups: [""]
+  resources: ["secrets"]
+  # The license; `watch` propagates it to every replica.
+  resourceNames: ["scout-license"]
+  verbs: ["get", "update", "delete", "watch"]
+- apiGroups: [""]
+  resources: ["secrets"]
+  # Create alone, for the Secrets Scout makes itself: no name can scope it. No
+  # list: it would read every Secret of the namespace, the agents' CA key too.
+  verbs: ["create"]
+- apiGroups: ["coordination.k8s.io"]
+  resources: ["leases"]
+  verbs: ["get", "create", "update"]
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: scout-license-storage
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout
+    {{- include "vorp.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: scout-license-storage
+subjects:
+- kind: ServiceAccount
+  name: scout
+  namespace: {{ .Values.namespace }}
+---
+# Cluster catalog visibility policy. Every Scout replica
+# reads the Secret (Get, then Watch with fieldSelector metadata.name — with
+# resourceNames a Watch without that selector is Forbidden); the leader writes
+# it through the admin API. Scout creates the Secret lazily on the first write
+# via the unnamed `create` rule of scout-license-storage (create cannot be
+# scoped by resourceNames). Helm never renders the Secret, so an upgrade
+# cannot orphan-delete the policy.
+# The catalog — and with it the policy — exists on every hub,
+# with agents or without: the policy governs kubeconfig clusters too. Without
+# this Role a non-admin is refused every cluster (the policy never loads).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: scout-cluster-visibility
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout
+    {{- include "vorp.labels" . | nindent 4 }}
+rules:
+- apiGroups: [""]
+  resources: ["secrets"]
+  resourceNames: ["scout-cluster-visibility"]
+  verbs: ["get", "update", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: scout-cluster-visibility
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout
+    {{- include "vorp.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: scout-cluster-visibility
+subjects:
+- kind: ServiceAccount
+  name: scout
+  namespace: {{ .Values.namespace }}
+---
+# The hub's own chart sources, which admins edit in the Admins area on top of
+# scout.helmSources: one Secret, credentials included. Every main Scout
+# replica reads it (Get, then Watch with fieldSelector metadata.name) and
+# writes it on an admin's change; it is created on the first change through
+# the unnamed `create` rule of scout-license-storage. Helm never renders it,
+# so an upgrade cannot delete the list.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: scout-helm-sources
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout
+    {{- include "vorp.labels" . | nindent 4 }}
+rules:
+- apiGroups: [""]
+  resources: ["secrets"]
+  resourceNames: ["scout-helm-sources"]
+  verbs: ["get", "update", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: scout-helm-sources
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout
+    {{- include "vorp.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: scout-helm-sources
+subjects:
+- kind: ServiceAccount
+  name: scout
+  namespace: {{ .Values.namespace }}
+---
+# The daily update check: when the hub asked last and what it was told. The
+# leader creates the Secret through the unnamed `create` rule of
+# scout-license-storage; Helm never renders it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: scout-update-check
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout
+    {{- include "vorp.labels" . | nindent 4 }}
+rules:
+- apiGroups: [""]
+  resources: ["secrets"]
+  resourceNames: ["scout-update-check"]
+  verbs: ["get", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: scout-update-check
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout
+    {{- include "vorp.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: scout-update-check
+subjects:
+- kind: ServiceAccount
+  name: scout
+  namespace: {{ .Values.namespace }}
+{{- $credentials := list }}
+{{- range .Values.scout.helmSources }}{{ if .credentialsSecret }}{{ $credentials = append $credentials .credentialsSecret }}{{ end }}{{ end }}
+{{- if $credentials }}
+---
+# Chart sources' credentials: Scout reads exactly the Secrets its sources
+# name (scout.helmSources[].credentialsSecret), by name, through the API.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: scout-helm-credentials
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout
+    {{- include "vorp.labels" . | nindent 4 }}
+rules:
+- apiGroups: [""]
+  resources: ["secrets"]
+  resourceNames: {{ $credentials | uniq | toJson }}
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: scout-helm-credentials
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout
+    {{- include "vorp.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: scout-helm-credentials
+subjects:
+- kind: ServiceAccount
+  name: scout
+  namespace: {{ .Values.namespace }}
+{{- end }}
+{{- if eq (include "vorp.kubeAccessEnabled" .) "true" }}
+---
+# kubectl access: the hub issues, renews and revokes personal tokens and the
+# per-user grants, and its leader removes expired ones. Whoever can create a
+# token object can act as anyone; this Role is the only writer of the spec.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: scout-kube-access
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout
+    {{- include "vorp.labels" . | nindent 4 }}
+rules:
+- apiGroups: ["kubeaccess.vortilis.com"]
+  resources: ["kubeaccesstokens", "kubeaccessgrants"]
+  verbs: ["get", "list", "watch", "create", "delete"]
+- apiGroups: ["kubeaccess.vortilis.com"]
+  resources: ["kubeaccessgrants/status"]
+  verbs: ["patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: scout-kube-access
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout
+    {{- include "vorp.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: scout-kube-access
+subjects:
+- kind: ServiceAccount
+  name: scout
+  namespace: {{ .Values.namespace }}
+{{- end }}
+{{- if eq (include "vorp.userGroups" .) "true" }}
+---
+# UserGroups: the hub reads users' groups from them and its leader writes
+# their status (applied, waiting, invalid); the spec is the admin's
+# reconciler's alone.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: scout-user-groups
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout
+    {{- include "vorp.labels" . | nindent 4 }}
+rules:
+- apiGroups: ["identity.vortilis.com"]
+  resources: ["usergroups"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["identity.vortilis.com"]
+  resources: ["usergroups/status"]
+  verbs: ["patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: scout-user-groups
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout
+    {{- include "vorp.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: scout-user-groups
+subjects:
+- kind: ServiceAccount
+  name: scout
+  namespace: {{ .Values.namespace }}
+{{- end }}

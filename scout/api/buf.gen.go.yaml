@@ -1,0 +1,15 @@
+# buf.gen.go.yaml — Go of VorPilot Server's protocols, the same plugins and
+# versions as the core's buf.gen.yaml. It is run (buf.yaml says how) with the
+# output base scout/, so the code lands in scout/gen/go — in the core's module,
+# where this tree is internal/enterprise, the packages
+# vortilis.com/vorpilot/internal/enterprise/gen/go/scout/....
+version: v2
+plugins:
+  - remote: buf.build/protocolbuffers/go:v1.31.0
+    out: gen/go
+    opt:
+      - paths=source_relative
+  - remote: buf.build/grpc/go:v1.3.0
+    out: gen/go
+    opt:
+      - paths=source_relative

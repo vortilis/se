@@ -1,0 +1,29 @@
+# Internal Envoy service — ClusterIP only. The UI Gateway's HTTPRoute points
+# here. appProtocol h2c makes the Gateway API controller speak HTTP/2 to it:
+# native gRPC clients (the vorpf port-forward helper) need trailers end to end,
+# which a controller proxying over HTTP/1.1 drops. The internal Envoy accepts
+# both (codec AUTO); browsers' gRPC-Web works either way.
+apiVersion: v1
+kind: Service
+metadata:
+  name: envoy-svc
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: envoy
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: envoy
+  ports:
+  - port: {{ .Values.envoy.port }}
+    targetPort: {{ .Values.envoy.port }}
+    name: http
+    appProtocol: kubernetes.io/h2c
+  {{- if eq (include "vorp.kubeAccessEnabled" .) "true" }}
+  # kubectl access (/kube/) over HTTP/1.1: connection upgrades for exec,
+  # attach, cp and port-forward do not cross an h2c hop.
+  - port: {{ include "vorp.kubeAccess" (list . "envoyPort" 8081) }}
+    targetPort: {{ include "vorp.kubeAccess" (list . "envoyPort" 8081) }}
+    name: kube
+    appProtocol: http
+  {{- end }}

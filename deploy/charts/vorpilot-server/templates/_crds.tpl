@@ -1,0 +1,1 @@
+../../vorpilot-crds/templates/_crds.tpl

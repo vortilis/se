@@ -1,0 +1,13 @@
+{{- /*
+Chart-owned, runtime-managed writer Lease, like the identity Secret: the chart
+creates it empty, the agent replicas elect through it, and Helm's three-way
+merge leaves the holder fields alone on upgrade. Owning it here keeps runtime
+RBAC to get/update on this one name and lets helm uninstall remove it.
+*/ -}}
+apiVersion: coordination.k8s.io/v1
+kind: Lease
+metadata:
+  name: {{ include "vorp-agent.writerLeaseName" . }}
+  labels:
+    {{- include "vorp-agent.labels" . | nindent 4 }}
+spec: {}

@@ -1,0 +1,21 @@
+{{- /* The agent's PriorityClass (priorityClass.create, on by default): the
+agent runs at it unless priorityClassName names another, so a full cluster
+evicts other workloads before this cluster's tunnel to the hub. Below the system
+classes (2000000000 and up), never the cluster default. Created even when
+priorityClassName names another class: the values stay what they say. The
+value defaults here too: a release upgraded with --reuse-values and only
+priorityClass.create set has no value, and 0 would be the cluster default
+priority. Kubernetes keeps a class's value immutable — a new value needs a new
+name. */ -}}
+{{- with include "vorp-agent.priorityClassCreated" . }}
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: {{ . }}
+  labels:
+    {{- include "vorp-agent.labels" $ | nindent 4 }}
+value: {{ int (default 1000000 $.Values.priorityClass.value) }}
+globalDefault: false
+preemptionPolicy: PreemptLowerPriority
+description: "VorPilot agent ({{ $.Release.Namespace }}/{{ $.Release.Name }}): its pods are evicted after other workloads."
+{{- end }}

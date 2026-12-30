@@ -1,0 +1,54 @@
+syntax = "proto3";
+
+package scout.internal.v1;
+
+option go_package = "vortilis.com/vorpilot/internal/enterprise/gen/go/scout/control/v1;controlv1";
+
+// AgentTunnelDialService is served by every tunnel-gateway replica on its
+// Scout tunnel listener (TLS 1.3, the registry client identity required).
+// Scout keeps one connection per replica and opens one Dial stream per
+// connection to an agent cluster's Kubernetes API; the gateway joins it with
+// the agent's Data stream. Internal native gRPC: browsers never see it.
+service AgentTunnelDialService {
+  // The first request is Open. The gateway answers with response headers as
+  // soon as it accepted the Open (Scout then knows the gateway answered and
+  // waits for the agent), then with Opened, or ends the stream with a status
+  // whose google.rpc.ErrorInfo reason (domain "tunnel.vortilis.com") is one
+  // of: NO_AGENT, AGENT_DIAL_FAILED, AGENT_TIMEOUT, GATEWAY_DRAINING,
+  // STREAM_LIMIT, STALLED_READER. The stream has no deadline of its own:
+  // Open carries the opening budget.
+  rpc Dial(stream DialRequest) returns (stream DialResponse);
+}
+
+// DialRequest is one Scout → gateway message: Open first, then data.
+message DialRequest {
+  oneof frame {
+    AgentTunnelOpen open = 1;
+    // At most 32 KiB.
+    bytes data = 2;
+    // Scout sends nothing more and keeps reading. Ending the gRPC stream ends
+    // both directions.
+    bool close_write = 3;
+  }
+}
+
+// DialResponse is one gateway → Scout message: Opened first, then data.
+message DialResponse {
+  oneof frame {
+    AgentTunnelOpened opened = 1;
+    // At most 32 KiB.
+    bytes data = 2;
+    // The cluster side sends nothing more; Scout may still write.
+    bool close_write = 3;
+  }
+}
+
+message AgentTunnelOpen {
+  string cluster_id = 1;
+  // How long the gateway may take to get the agent connected, in
+  // milliseconds; the gateway waits no longer than its own bound either.
+  uint32 open_timeout_ms = 2;
+}
+
+// AgentTunnelOpened: the agent connected to its Kubernetes API; data follows.
+message AgentTunnelOpened {}

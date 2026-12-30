@@ -1,0 +1,34 @@
+{{- /*
+  Ingress NetworkPolicy for the internal Envoy, only with scout.metrics.enabled.
+
+  Envoy is the hub's entrance: the UI Gateway's proxies may run in any
+  namespace, or outside the pod network, so its UI and kubectl ports take
+  requests from everywhere, with the policy and without. What the policy closes
+  is the metrics port, which like the other pods' is for
+  scout.metrics.allowFrom alone.
+*/ -}}
+{{- if and .Values.scout.metrics.enabled (dig "envoyIngress" "enabled" true .Values.networkPolicy) }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: envoy-ingress
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: envoy
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: envoy
+  policyTypes:
+  - Ingress
+  ingress:
+  - ports:
+    - protocol: TCP
+      port: {{ .Values.envoy.port }}
+    {{- if eq (include "vorp.kubeAccessEnabled" .) "true" }}
+    - protocol: TCP
+      port: {{ include "vorp.kubeAccess" (list . "envoyPort" 8081) }}
+    {{- end }}
+  {{- include "vorp.metricsIngressRule" . | nindent 2 }}
+{{- end }}

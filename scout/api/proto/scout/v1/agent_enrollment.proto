@@ -1,0 +1,227 @@
+syntax = "proto3";
+
+package scout.v1;
+
+import "google/protobuf/timestamp.proto";
+import "scout/v1/common.proto";
+
+option go_package = "vortilis.com/vorpilot/internal/enterprise/gen/go/scout/v1;sescoutv1";
+
+// AgentEnrollmentAdminService is the OIDC-admin facade hosted by one main
+// Scout replica. Token state and agent trust remain owned by tunnel-gateway.
+// Every method requires an OIDC admin, reads included.
+service AgentEnrollmentAdminService {
+  rpc CreateEnrollmentToken(CreateEnrollmentTokenRequest) returns (CreateEnrollmentTokenResponse);
+  rpc CreateAgentRecoveryToken(CreateAgentRecoveryTokenRequest) returns (CreateAgentRecoveryTokenResponse);
+  rpc RevokeEnrollmentToken(RevokeEnrollmentTokenRequest) returns (RevokeEnrollmentTokenResponse);
+  rpc RevokeAgentAccess(RevokeAgentAccessRequest) returns (RevokeAgentAccessResponse);
+  // Public values for the spoke's first Helm install: endpoints, the agent CA
+  // certificate, chart and image references, token limits.
+  rpc GetAgentInstallParameters(GetAgentInstallParametersRequest) returns (GetAgentInstallParametersResponse);
+  // Non-secret token inventory. A token value is returned only once, by Create*.
+  rpc ListEnrollmentTokens(ListEnrollmentTokensRequest) returns (ListEnrollmentTokensResponse);
+  // One registration's admin view: the server-issued route host, phase and
+  // timestamps. The list of agent clusters is the catalog (ClusterService);
+  // this RPC adds what the catalog withholds.
+  rpc GetAgentRegistration(GetAgentRegistrationRequest) returns (GetAgentRegistrationResponse);
+  // Removes a revoked agent cluster for good: it leaves every catalog, its
+  // secrets are deleted and it cannot be recovered. The removed installation
+  // never enrolls again, with any token; only a reinstall (helm uninstall +
+  // install, a new installation ID) registers, under a new cluster ID.
+  // FailedPrecondition unless the registration is REVOKED (an interrupted
+  // recovery is finished first, which leaves it PENDING); Aborted if it
+  // changed meanwhile.
+  rpc RemoveAgentRegistration(RemoveAgentRegistrationRequest) returns (RemoveAgentRegistrationResponse);
+  // Renames an agent cluster on the hub: a non-empty display_name overrides
+  // the name the agent reports (its agent.displayName), an empty one clears
+  // the override and the agent's name applies again. The catalog, the UI and
+  // kubeconfig use the resulting name; everything keyed by the cluster ID
+  // (visibility, kubectl tokens, pins) is unaffected. InvalidArgument for a
+  // name of more than 253 characters, with surrounding whitespace, control
+  // characters or line separators; NotFound for an unknown cluster. Returns
+  // the registration after the change.
+  rpc SetAgentDisplayName(SetAgentDisplayNameRequest) returns (SetAgentDisplayNameResponse);
+}
+
+message SetAgentDisplayNameRequest {
+  string cluster_id = 1;
+  // Empty clears the hub's override.
+  string display_name = 2;
+}
+
+message SetAgentDisplayNameResponse {
+  AgentRegistration registration = 1;
+}
+
+message CreateEnrollmentTokenRequest {
+  // Zero selects the configured default. The server rejects values above its
+  // configured maximum rather than silently clamping them.
+  int64 ttl_seconds = 1;
+  // Zero selects the configured default. A unique installation identity uses
+  // one slot; idempotent retries of that identity do not.
+  uint32 max_installations = 2;
+}
+
+message CreateAgentRecoveryTokenRequest {
+  // Recovery is bound server-side to this existing registration. The token
+  // itself never grants a caller the ability to choose another cluster ID.
+  string cluster_id = 1;
+  int64 ttl_seconds = 2;
+}
+
+message CreateEnrollmentTokenResponse {
+  string token_id = 1;
+  // Returned once. Only its SHA-256 digest is persisted by tunnel-gateway.
+  string token = 2;
+  google.protobuf.Timestamp expires_at = 3;
+  uint32 max_installations = 4;
+  bool recovery = 5;
+  string recovery_cluster_id = 6;
+}
+
+message CreateAgentRecoveryTokenResponse {
+  string token_id = 1;
+  // Returned once. Only its SHA-256 digest is persisted by tunnel-gateway.
+  string token = 2;
+  google.protobuf.Timestamp expires_at = 3;
+  uint32 max_installations = 4;
+  bool recovery = 5;
+  string recovery_cluster_id = 6;
+}
+
+message RevokeEnrollmentTokenRequest {
+  string token_id = 1;
+}
+
+message RevokeEnrollmentTokenResponse {}
+
+message RevokeAgentAccessRequest {
+  string cluster_id = 1;
+}
+
+message RevokeAgentAccessResponse {
+  string cluster_id = 1;
+  string phase = 2;
+  uint64 identity_revision = 3;
+  uint64 lifecycle_generation = 4;
+}
+
+message RemoveAgentRegistrationRequest {
+  string cluster_id = 1;
+}
+
+message RemoveAgentRegistrationResponse {}
+
+message GetAgentInstallParametersRequest {}
+
+// ready=false means an install command cannot be built yet (for example the
+// agent ingress is not configured); unavailable_reason says why.
+message GetAgentInstallParametersResponse {
+  bool ready = 1;
+  string unavailable_reason = 2;
+  string control_address = 3;
+  string control_server_name = 4;
+  string tunnel_address = 5;
+  string tunnel_server_name = 6;
+  // PEM CERTIFICATE blocks only; the CA key never leaves tunnel-gateway.
+  string ca_bundle_pem = 7;
+  // The vorp-agent chart must be installed into this namespace.
+  string namespace = 8;
+  // Deprecated: the agent chart no longer takes a cluster domain (it creates
+  // no route Service). Still filled for older clients.
+  string cluster_domain = 9;
+  string chart_ref = 10;
+  string image_repository = 11;
+  string image_tag = 12;
+  string image_digest = 13;
+  int64 token_default_ttl_seconds = 14;
+  int64 token_max_ttl_seconds = 15;
+  uint32 token_default_installations = 16;
+  uint32 token_max_installations = 17;
+  // The hub's impersonation settings, so the agent chart binds the same groups
+  // the hub sends: group_prefix goes before every group (empty = none),
+  // admin_groups get cluster-admin and viewer_groups get view. admin_groups is
+  // never empty on a hub that sets these fields.
+  string group_prefix = 18;
+  repeated string admin_groups = 19;
+  repeated string viewer_groups = 20;
+  // Names of the pull Secrets the agent's pod uses on its cluster
+  // (agents.install.imagePullSecrets): the commands pass them to the agent
+  // chart's imagePullSecrets. The Secrets are created on that cluster first.
+  repeated string image_pull_secrets = 21;
+  // The hub accepts enrollment tokens made by automation, put as labeled
+  // Secrets into registry_namespace on the hub's cluster
+  // (agents.gateway.enrollment.requests).
+  bool enrollment_requests_enabled = 22;
+  string registry_namespace = 23;
+}
+
+message ListEnrollmentTokensRequest {
+  // Zero uses the server default. Values above the server maximum are rejected.
+  uint32 page_size = 1;
+  string page_token = 2;
+}
+
+message EnrollmentTokenInfo {
+  string token_id = 1;
+  bool recovery = 2;
+  string recovery_cluster_id = 3;
+  string created_by = 4;
+  google.protobuf.Timestamp created_at = 5;
+  // May be in the past until the periodic cleanup removes the token; an
+  // expired token authorizes nothing.
+  google.protobuf.Timestamp expires_at = 6;
+  uint32 max_installations = 7;
+  uint32 used_installations = 8;
+}
+
+message ListEnrollmentTokensResponse {
+  // Not in creation order.
+  repeated EnrollmentTokenInfo tokens = 1;
+  // Empty on the last page.
+  string next_page_token = 2;
+}
+
+message GetAgentRegistrationRequest {
+  string cluster_id = 1;
+}
+
+// AgentRegistration is a whitelist projection of the durable registration:
+// installation identity, fingerprints, revisions, lifecycle generation and
+// Secret references are deliberately absent.
+message AgentRegistration {
+  string cluster_id = 1;
+  // The published name: the hub's override (display_name_overridden) or the
+  // name the agent reports (agent_display_name).
+  string display_name = 2;
+  ClusterPhase phase = 3;
+  // Server-issued route host: an identifier of the cluster, carried in the
+  // agent certificate. Not secret, but admin-only like the rest of this
+  // service.
+  string route_host = 4;
+  google.protobuf.Timestamp created_at = 5;
+  // 6 was updated_at: the registry stores no update time, so it was always
+  // empty; dropped before any client relied on it.
+  reserved 6;
+  reserved "updated_at";
+  // Latest expiry of the agent's current certificates; unset when it has none
+  // (not enrolled yet, revoked). In the past while the agent could not reach
+  // the hub to renew.
+  google.protobuf.Timestamp certificate_expires_at = 7;
+  // Until when such an agent still renews on its own once it reaches the hub;
+  // after that (or when unset with certificate_expires_at in the past) it
+  // needs recovery.
+  google.protobuf.Timestamp certificate_renewable_until = 8;
+  // The agent runs a version older than this hub's tunnel protocol: the
+  // cluster stays unreachable until the agent is upgraded.
+  bool agent_upgrade_required = 9;
+  // The name the agent reports (its agent.displayName; an agent older than
+  // this hub reports it only when it first enrolls).
+  string agent_display_name = 10;
+  // display_name is the name an admin set on the hub (SetAgentDisplayName).
+  bool display_name_overridden = 11;
+}
+
+message GetAgentRegistrationResponse {
+  AgentRegistration registration = 1;
+}

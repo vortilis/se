@@ -1,0 +1,18 @@
+{{- if eq (include "vorp.portForwardEnabled" .) "true" }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: scout-pf-authority-svc
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-pf-authority
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: scout
+    scout-role: leader
+  ports:
+  - port: {{ .Values.scout.portForward.authority.port }}
+    targetPort: {{ .Values.scout.portForward.authority.port }}
+    name: grpc-authority
+{{- end }}

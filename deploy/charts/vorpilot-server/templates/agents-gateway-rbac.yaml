@@ -1,0 +1,97 @@
+{{- if eq (include "vorp.agentsEnabled" .) "true" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: scout-tunnel-gateway
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-tunnel-gateway
+    {{- include "vorp.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "vorp.tunnelGatewayRegistryRBACName" . }}
+  namespace: {{ .Values.agents.registry.namespace }}
+  labels:
+    app: scout-tunnel-gateway
+    {{- include "vorp.labels" . | nindent 4 }}
+rules:
+- apiGroups: ["agents.vortilis.com"]
+  resources: ["remoteclusterregistrations"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+- apiGroups: ["agents.vortilis.com"]
+  resources: ["remoteclusterregistrations/status"]
+  verbs: ["get", "update", "patch"]
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["get", "list", "watch", "create", "update", "delete"]
+# One hub per registry namespace: the gateway records its hub on the
+# namespace and reads the record (create cannot be limited by name), and
+# looks for another hub's binding here before the first record.
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["create"]
+- apiGroups: [""]
+  resources: ["configmaps"]
+  resourceNames: ["vorpilot-registry-owner"]
+  verbs: ["get"]
+- apiGroups: ["rbac.authorization.k8s.io"]
+  resources: ["rolebindings"]
+  verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "vorp.tunnelGatewayRegistryRBACName" . }}
+  namespace: {{ .Values.agents.registry.namespace }}
+  labels:
+    app: scout-tunnel-gateway
+    {{- include "vorp.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "vorp.tunnelGatewayRegistryRBACName" . }}
+subjects:
+- kind: ServiceAccount
+  name: scout-tunnel-gateway
+  namespace: {{ .Values.namespace }}
+---
+# Cluster-wide reads of the gateway's start checks: a binding of another
+# hub's gateway in the registry namespace is that hub's only while its
+# ServiceAccount exists (one left behind by a deleted namespace must not block
+# this hub), and the registrations' CRD must fit this version.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "vorp.tunnelGatewayClusterRBACName" . }}
+  labels:
+    app: scout-tunnel-gateway
+    {{- include "vorp.labels" . | nindent 4 }}
+rules:
+- apiGroups: [""]
+  resources: ["serviceaccounts"]
+  resourceNames: ["scout-tunnel-gateway"]
+  verbs: ["get"]
+# Serves only once the registrations' CRD fits its version.
+- apiGroups: ["apiextensions.k8s.io"]
+  resources: ["customresourcedefinitions"]
+  resourceNames: ["remoteclusterregistrations.agents.vortilis.com"]
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "vorp.tunnelGatewayClusterRBACName" . }}
+  labels:
+    app: scout-tunnel-gateway
+    {{- include "vorp.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "vorp.tunnelGatewayClusterRBACName" . }}
+subjects:
+- kind: ServiceAccount
+  name: scout-tunnel-gateway
+  namespace: {{ .Values.namespace }}
+{{- end }}

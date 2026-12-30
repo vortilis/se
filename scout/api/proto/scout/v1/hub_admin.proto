@@ -1,0 +1,224 @@
+syntax = "proto3";
+
+package scout.v1;
+
+option go_package = "vortilis.com/vorpilot/internal/enterprise/gen/go/scout/v1;sescoutv1";
+
+// ===================================================================
+// HubAdminService - the hub admin's user management and settings
+// ===================================================================
+// The Admins area of a hub with an OIDC guard: who is blocked, kicking and
+// unblocking users, and the hub settings. Admins only: every method answers
+// PermissionDenied to anyone else and on a hub without an OIDC guard.
+// ListSeats, ReleaseSeat, KickUser, UnblockUser and ListBlockedUsers are served
+// by the leader, which holds the ledger of seats; ListGlobalVariables answers
+// on any replica with that replica's settings.
+//
+// Blocks and freed seats are records of the hub's policy document, which every
+// replica reads: they act on all of them and outlive a restart.
+// KickUser, UnblockUser and ReleaseSeat write it first; when
+// that does not work out nothing is closed: PermissionDenied ("blocked by
+// admin") for a calling administrator who was blocked meanwhile,
+// FailedPrecondition when the stored document cannot be read or the hub keeps
+// none, Unavailable when the write failed.
+service HubAdminService {
+  // ListSeats returns who holds a seat now and with what.
+  rpc ListSeats(ListSeatsRequest) returns (ListSeatsResponse);
+
+  // ReleaseSeat frees one person's seat: their UI streams, port-forwards and
+  // kubectl lease are ended and they are kept out for a few minutes, without a
+  // block. An administrator without a seat takes the freed one in the same
+  // step. InvalidArgument for the caller's own seat; also Unavailable, saying
+  // so, when the seat is free but the kubectl lease could not be ended: kubectl
+  // is refused for those minutes and works again after them.
+  rpc ReleaseSeat(ReleaseSeatRequest) returns (ReleaseSeatResponse);
+
+  // KickUser blocks a user until UnblockUser: their streams, port-forwards and
+  // kubectl lease are ended, and neither the UI nor kubectl lets them in.
+  // Blocking a user again keeps the first record and closes anew what they have
+  // open. InvalidArgument for the caller themselves; also Unavailable, saying
+  // so, when the block is in force but the kubectl lease could not be ended.
+  rpc KickUser(KickUserRequest) returns (KickUserResponse);
+
+  // UnblockUser lifts a block; a user who is not blocked is not an error.
+  rpc UnblockUser(UnblockUserRequest) returns (UnblockUserResponse);
+
+  // ListBlockedUsers returns the blocked users by name; Unavailable before the
+  // policy is loaded, FailedPrecondition while the stored list cannot be read.
+  rpc ListBlockedUsers(ListBlockedUsersRequest) returns (ListBlockedUsersResponse);
+
+  // ListGlobalVariables returns the hub settings the Admins area shows: an
+  // allowlist of typed environment variables of the replica that answered,
+  // with their effective values and Scout defaults. Not for a blocked user.
+  rpc ListGlobalVariables(ListGlobalVariablesRequest) returns (ListGlobalVariablesResponse);
+
+  // GetUserGroupsSignIn returns who may sign in on a hub with UserGroups: a
+  // default and per-user entries saying whether a user needs a UserGroups
+  // object (the signIn section of the policy document). Answers on any
+  // replica; Unavailable before the policy is loaded.
+  rpc GetUserGroupsSignIn(GetUserGroupsSignInRequest) returns (GetUserGroupsSignInResponse);
+
+  // SetUserGroupsSignIn replaces it with compare-and-swap on the policy
+  // document's revision (Aborted when it moved). FailedPrecondition with
+  // UserGroups off, and for a policy that would keep the calling admin out
+  // (no object of their own and no entry letting them in without one).
+  rpc SetUserGroupsSignIn(SetUserGroupsSignInRequest) returns (SetUserGroupsSignInResponse);
+}
+
+message ListSeatsRequest {}
+
+message ListSeatsResponse {
+  // Everyone holding a seat, by email.
+  repeated Seat seats = 1;
+  // Seats allowed now; 0 = unlimited.
+  int32 max_seats = 2;
+  // Whose seat was freed and who cannot take one again yet, by email.
+  // They hold no seat.
+  repeated HeldUser held = 3;
+}
+
+// HeldUser - a person whose seat an administrator freed a moment ago.
+message HeldUser {
+  string email = 1;
+  // When they can have a seat again.
+  int64 until_unix = 2;
+  // The administrator who freed it; empty when the record does not say.
+  string freed_by = 3;
+}
+
+// Seat - one person holding a seat; what holds it is at least one of the three.
+message Seat {
+  string email = 1;
+  // The web UI, open within the session window.
+  bool ui = 2;
+  bool port_forward = 3;
+  // kubectl, used lately under a live lease.
+  bool kubectl = 4;
+  // The latest use of the UI or kubectl; 0 when only a port-forward holds it.
+  int64 last_seen_unix = 5;
+}
+
+message ReleaseSeatRequest {
+  string email = 1;
+}
+
+message ReleaseSeatResponse {
+  // The caller holds a seat now. False while more people hold seats than are
+  // allowed: free more of them.
+  bool caller_has_seat = 1;
+}
+
+// UserGroupsSignInMode is whether a user needs a UserGroups object to sign in.
+enum UserGroupsSignInMode {
+  USER_GROUPS_SIGN_IN_MODE_UNSPECIFIED = 0;
+  // Everyone the identity provider lets in.
+  USER_GROUPS_SIGN_IN_MODE_ANY = 1;
+  // Only users with a UserGroups object.
+  USER_GROUPS_SIGN_IN_MODE_OBJECT_REQUIRED = 2;
+}
+
+message UserGroupsSignIn {
+  // The mode of a user without an entry; UNSPECIFIED is ANY.
+  UserGroupsSignInMode default_mode = 1;
+  // Per-user modes, keyed by user name (trimmed, lower case when stored).
+  map<string, UserGroupsSignInMode> users = 2;
+}
+
+message GetUserGroupsSignInRequest {}
+
+message GetUserGroupsSignInResponse {
+  // UserGroups are on (scout.userGroups.enabled); off, the policy has no effect.
+  bool user_groups_enabled = 1;
+  // The policy document's revision, for SetUserGroupsSignIn.
+  string revision = 2;
+  UserGroupsSignIn sign_in = 3;
+  // The calling admin has a UserGroups object of their own.
+  bool caller_has_object = 4;
+  // Why the stored section is refused, empty when it reads. While it is
+  // refused, everyone without an object is kept out, and sign_in is the
+  // default, for the admin to save over it.
+  string invalid_section = 5;
+}
+
+message SetUserGroupsSignInRequest {
+  string expected_revision = 1;
+  UserGroupsSignIn sign_in = 2;
+}
+
+message SetUserGroupsSignInResponse {
+  string revision = 1;
+}
+
+// KickUserRequest - kick and block a user.
+message KickUserRequest {
+  // A block has no end of its own.
+  reserved 2;
+  reserved "block_duration_seconds";
+  // Email of the user to kick.
+  string email = 1;
+}
+
+// KickUserResponse - empty on success.
+message KickUserResponse {}
+
+// UnblockUserRequest - unblock a user.
+message UnblockUserRequest {
+  // Email of the user to unblock.
+  string email = 1;
+}
+
+// UnblockUserResponse - empty on success.
+message UnblockUserResponse {}
+
+// ListBlockedUsersRequest - empty request.
+message ListBlockedUsersRequest {}
+
+// ListBlockedUsersResponse - list of blocked users.
+message ListBlockedUsersResponse {
+  repeated BlockedUser users = 1;
+}
+
+// BlockedUser - a single blocked user entry.
+message BlockedUser {
+  reserved 3;
+  reserved "expires_at_unix";
+  string email = 1;
+  // When; 0 when the record does not say (written by hand).
+  int64 blocked_at_unix = 2;
+  // The administrator who did it; empty when the record does not say.
+  string blocked_by = 4;
+}
+
+// Request for ListGlobalVariables - empty, no parameters needed
+message ListGlobalVariablesRequest {}
+
+// One shown environment variable of the hub Scout process.
+message GlobalVariable {
+  // Environment variable name, e.g. "SCOUT_ACCESS_SCOPE_MAX_NAMESPACES".
+  string name = 1;
+  // Display group, e.g. "Access scope".
+  string group = 2;
+  // Plain-language description.
+  string description = 3;
+  // duration | int | bool | enum | group-list | identifier.
+  string kind = 4;
+  // Shown at the top of the tab.
+  bool important = 5;
+  // Allowed values of an enum.
+  repeated string allowed_values = 6;
+  // Effective value, as the loader reads it ("5m0s", "50", "admins,devops").
+  // An identifier that looks like a credential or an address is "(hidden)".
+  string value = 7;
+  // What Scout uses when the variable is not set; empty if unknown.
+  string default_value = 8;
+  // The variable is set in the replica's environment.
+  bool in_environment = 9;
+  // It is set, but the effective value differs: clamped or not parsed.
+  bool adjusted = 10;
+}
+
+message ListGlobalVariablesResponse {
+  repeated GlobalVariable variables = 1;
+  // Pod name of the replica that answered.
+  string replica = 2;
+}

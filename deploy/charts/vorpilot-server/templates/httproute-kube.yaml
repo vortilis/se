@@ -1,0 +1,59 @@
+{{- /*
+HTTPRoute: <gateway.hostname>/kube/* → the internal Envoy's kubectl listener
+(HTTP/1.1). More specific than vorp-route, so it wins for /kube/. No request
+timeout: watch, logs -f, exec and port-forward stay open.
+
+With Envoy Gateway the policy below also lets SPDY through (kubectl exec, cp,
+attach and port-forward before WebSocket, and any fallback to an older API
+server; WebSocket is upgraded by default) and bounds the connections to the
+internal Envoy. Other Gateway API controllers get the route alone: there only
+WebSocket upgrades are guaranteed.
+*/ -}}
+{{- if eq (include "vorp.kubeAccessEnabled" .) "true" }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: vorp-kube-route
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+  - name: vorp-gateway
+    namespace: {{ .Values.namespace }}
+    sectionName: vorp-https
+  hostnames:
+  - {{ .Values.gateway.hostname | quote }}
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /kube/
+    timeouts:
+      request: "0s"
+    backendRefs:
+    - name: envoy-svc
+      port: {{ include "vorp.kubeAccess" (list . "envoyPort" 8081) }}
+{{- if eq (include "vorp.envoyGatewayEnabled" .) "true" }}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: vorp-kube-backend
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: vorp-kube-route
+  httpUpgrade:
+  - type: websocket
+  - type: spdy/3.1
+  circuitBreaker:
+    maxConnections: {{ include "vorp.kubeAccess" (list . "maxConnections" 6144) }}
+    maxPendingRequests: {{ include "vorp.kubeAccess" (list . "maxConnections" 6144) }}
+    maxParallelRequests: {{ include "vorp.kubeAccess" (list . "maxConnections" 6144) }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,30 @@
+{{- /*
+TLS certificate of the UI Gateway, issued by cert-manager from the
+ClusterIssuer clusterIssuerName. certificate.create=false: the operator brings
+the kubernetes.io/tls Secret certificate.secretName instead (own CA, no ACME).
+*/ -}}
+{{- if dig "create" true .Values.certificate }}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: vorp-tls
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  secretName: {{ .Values.certificate.secretName }}
+  issuerRef:
+    name: {{ .Values.clusterIssuerName }}
+    kind: ClusterIssuer
+  {{- /* cert-manager's default leaves "server auth" out, and macOS refuses a
+         server certificate without it even from a trusted private CA: vorpf
+         would never connect. Public CAs add it themselves. */}}
+  usages:
+  - digital signature
+  - key encipherment
+  - server auth
+  dnsNames:
+  {{- range .Values.certificate.dnsNames }}
+  - {{ . | quote }}
+  {{- end }}
+{{- end }}

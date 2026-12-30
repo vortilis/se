@@ -1,0 +1,152 @@
+{{- if eq (include "vorp.agentGatewayIngress" .) "true" }}
+{{- $ingress := default dict .Values.agents.gateway.ingress }}
+{{- $keepalive := default dict $ingress.tcpKeepalive }}
+{{- $envoyGateway := eq (include "vorp.envoyGatewayEnabled" .) "true" }}
+{{- /*
+Agent ingress, gateway mode: a Gateway API Gateway with its own LoadBalancer
+address. The proxy selects a backend from the client SNI (TLSRoute) and
+forwards the original TLS bytes to Scout, where token/TLS identity checks
+remain authoritative. Browser OIDC never sees this traffic. The loadBalancer
+mode (agents-gateway-loadbalancer.yaml) replaces all of this with two
+LoadBalancer Services straight to the gateway pods.
+*/}}
+{{- if $envoyGateway }}
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: vorp-agent-gateway
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      {{- $replicas := include "vorp.proxyReplicas" $ingress | int }}
+      envoyDeployment:
+        name: {{ include "vorp.agentIngressProxyName" . }}
+        replicas: {{ $replicas }}
+        {{- $defaults := include "vorp.proxyPlacementDefaults" (list . "vorp-agent-gateway") | fromYaml }}
+        {{- $placement := include "vorp.podScheduling" (list $ingress $ $defaults (splitList " " (include "vorp.proxyPodFields" .))) | trim }}
+        {{- if or $ingress.podAnnotations $placement }}
+        pod:
+          {{- with $ingress.podAnnotations }}
+          annotations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $placement }}
+          {{- . | nindent 10 }}
+          {{- end }}
+        {{- end }}
+      {{- with include "vorp.proxyDisruptionBudget" $replicas | trim }}
+      {{- . | nindent 6 }}
+      {{- end }}
+      {{- /* The proxy's Service: loadBalancerIP where Gateway addresses (Service
+             externalIPs) are refused, e.g. GKE; externalTrafficPolicy. */}}
+      {{- with include "vorp.envoyService" (list "agents.gateway.ingress.envoyService" $ingress.envoyService) | trim }}
+      {{- . | nindent 6 }}
+      {{- end }}
+---
+{{- end }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: vorp-agent-gateway
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  gatewayClassName: {{ .Values.gateway.className }}
+  {{- include "vorp.gatewayInfrastructure" (dict "root" . "values" $ingress "envoyProxy" "vorp-agent-gateway") | trim | nindent 2 }}
+  listeners:
+  - name: agent-tls
+    port: {{ int (dig "listenerPort" 443 $ingress) }}
+    protocol: TLS
+    tls:
+      mode: Passthrough
+    allowedRoutes:
+      kinds:
+      - kind: TLSRoute
+      namespaces:
+        from: Same
+---
+apiVersion: {{ include "vorp.tlsRouteApiVersion" . }}
+kind: TLSRoute
+metadata:
+  name: vorp-agent-control
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+  - name: vorp-agent-gateway
+    sectionName: agent-tls
+  hostnames:
+  - {{ $ingress.controlHostname | quote }}
+  rules:
+  - backendRefs:
+    - name: scout-tunnel-gateway
+      port: {{ .Values.agents.gateway.bootstrapPort }}
+---
+apiVersion: {{ include "vorp.tlsRouteApiVersion" . }}
+kind: TLSRoute
+metadata:
+  name: vorp-agent-tunnel
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+  - name: vorp-agent-gateway
+    sectionName: agent-tls
+  hostnames:
+  - {{ $ingress.tunnelHostname | quote }}
+  rules:
+  - backendRefs:
+    - name: scout-tunnel-gateway
+      port: {{ include "vorp.agentTunnel" (list . "agentPort") }}
+{{- if $envoyGateway }}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: vorp-agent-traffic
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: vorp-agent-gateway
+  connection:
+    connectionLimit:
+      value: {{ default 24576 $ingress.connectionLimit }}
+  tcpKeepalive:
+    idleTime: {{ default "5m" $keepalive.idleTime | quote }}
+    interval: {{ default "30s" $keepalive.interval | quote }}
+    probes: {{ default 3 $keepalive.probes }}
+  timeout:
+    tcp:
+      idleTimeout: {{ default "24h" $ingress.tcpIdleTimeout | quote }}
+---
+# ClientTrafficPolicy limits accepted downstream sockets; Envoy's independent
+# upstream circuit breaker otherwise caps each TLSRoute at 1024 connections.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: vorp-agent-backend-traffic
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: vorp-agent-gateway
+  circuitBreaker:
+    maxConnections: {{ default 24576 $ingress.connectionLimit }}
+{{- $defaultVPA := dict "enabled" true "minAllowed" (dict "cpu" "10m" "memory" "32Mi") "maxAllowed" (dict "cpu" "1" "memory" "1Gi") }}
+{{ include "vorp.vpa" (dict "root" . "name" (include "vorp.agentIngressProxyName" .) "namespace" .Values.gateway.controllerNamespace "config" (default $defaultVPA $ingress.vpa)) }}
+{{- end }}
+{{- end }}

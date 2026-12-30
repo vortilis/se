@@ -1,0 +1,238 @@
+{{- /*
+rbac.yaml: least-privilege identities. The runtime ServiceAccount may update
+only its identity Secret, read/update only its writer Lease, mint tokens only
+for the access ServiceAccount, report Events in its own namespace, and read
+kube-system for the fingerprint; the access ServiceAccount may impersonate,
+so the user's RBAC decides, and list/watch RoleBindings: the hub finds the
+namespaces of users with rights in only some of them from the RoleBindings that
+name their groups. That adds no reach — whoever may impersonate any
+user and group may already read them as cluster-admin. The hub sends every
+user's request as that user, with a license and without; it reads as this
+identity itself only for its own background work.
+
+That work also reads what the hub's metrics and endpoint views show, as
+Scout's ServiceAccount does on a direct cluster: list/watch pods, nodes,
+endpoints, endpointslices and resourcequotas, get/list pod and node metrics.
+Again no new reach, for the same reason.
+
+Cluster Dashboard reads node and PVC usage from a Prometheus-compatible
+store in this cluster with the same identity: list Services and the
+Prometheus / VictoriaMetrics operator resources to find the store, and get
+services/proxy — only in the namespaces of metricsStore.namespaces that exist
+when the chart is installed or upgraded (a Role in a missing namespace would
+fail the install), never across the cluster: services/proxy reaches the HTTP
+API of every Service in its namespace. Existence is checked with lookup, which
+a renderer without a cluster (helm template, Argo CD) answers empty: such an
+install gets no Role.
+*/ -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "vorp-agent.fullname" . }}
+  labels:
+    {{- include "vorp-agent.labels" . | nindent 4 }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Values.agent.accessServiceAccountName }}
+  labels:
+    {{- include "vorp-agent.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "vorp-agent.fullname" . }}
+  labels:
+    {{- include "vorp-agent.labels" . | nindent 4 }}
+rules:
+- apiGroups: [""]
+  resources: ["secrets"]
+  resourceNames: [{{ .Values.agent.identitySecretName | quote }}]
+  verbs: ["get", "update"]
+- apiGroups: [""]
+  resources: ["serviceaccounts/token"]
+  resourceNames: [{{ .Values.agent.accessServiceAccountName | quote }}]
+  verbs: ["create"]
+# The chart owns the Lease, so the runtime never needs namespace-wide create.
+- apiGroups: ["coordination.k8s.io"]
+  resources: ["leases"]
+  resourceNames: [{{ include "vorp-agent.writerLeaseName" . | quote }}]
+  verbs: ["get", "update"]
+# Events on the agent's own Pod: its certificate expired, was renewed after
+# expiry, the hub refused that and the agent needs recovery, or the hub does
+# not support this agent's tunnel protocol yet.
+- apiGroups: [""]
+  resources: ["events"]
+  verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "vorp-agent.fullname" . }}
+  labels:
+    {{- include "vorp-agent.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "vorp-agent.fullname" . }}
+subjects:
+- kind: ServiceAccount
+  name: {{ include "vorp-agent.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "vorp-agent.clusterName" . }}-fingerprint
+  labels:
+    {{- include "vorp-agent.labels" . | nindent 4 }}
+rules:
+- apiGroups: [""]
+  resources: ["namespaces"]
+  resourceNames: ["kube-system"]
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "vorp-agent.clusterName" . }}-fingerprint
+  labels:
+    {{- include "vorp-agent.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "vorp-agent.clusterName" . }}-fingerprint
+subjects:
+- kind: ServiceAccount
+  name: {{ include "vorp-agent.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "vorp-agent.clusterName" . }}-impersonate
+  labels:
+    {{- include "vorp-agent.labels" . | nindent 4 }}
+rules:
+- apiGroups: [""]
+  resources: ["users", "groups"]
+  verbs: ["impersonate"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "vorp-agent.clusterName" . }}-impersonate
+  labels:
+    {{- include "vorp-agent.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "vorp-agent.clusterName" . }}-impersonate
+subjects:
+- kind: ServiceAccount
+  name: {{ .Values.agent.accessServiceAccountName }}
+  namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "vorp-agent.clusterName" . }}-rolebindings
+  labels:
+    {{- include "vorp-agent.labels" . | nindent 4 }}
+rules:
+# RoleBindings: where a namespace-limited user may look; with
+# ClusterRoleBindings: which groups RBAC names, so users differing only in
+# other groups share the hub's lists. The hub keeps only the subjects.
+- apiGroups: ["rbac.authorization.k8s.io"]
+  resources: ["rolebindings", "clusterrolebindings"]
+  verbs: ["list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "vorp-agent.clusterName" . }}-rolebindings
+  labels:
+    {{- include "vorp-agent.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "vorp-agent.clusterName" . }}-rolebindings
+subjects:
+- kind: ServiceAccount
+  name: {{ .Values.agent.accessServiceAccountName }}
+  namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "vorp-agent.clusterName" . }}-read
+  labels:
+    {{- include "vorp-agent.labels" . | nindent 4 }}
+rules:
+- apiGroups: [""]
+  resources: ["pods", "nodes", "endpoints", "resourcequotas"]
+  verbs: ["list", "watch"]
+- apiGroups: ["discovery.k8s.io"]
+  resources: ["endpointslices"]
+  verbs: ["list", "watch"]
+- apiGroups: ["metrics.k8s.io"]
+  resources: ["pods", "nodes"]
+  verbs: ["get", "list"]
+- apiGroups: [""]
+  resources: ["services"]
+  verbs: ["list"]
+- apiGroups: ["monitoring.coreos.com"]
+  resources: ["prometheuses"]
+  verbs: ["list"]
+- apiGroups: ["operator.victoriametrics.com"]
+  resources: ["vmsingles", "vmclusters"]
+  verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "vorp-agent.clusterName" . }}-read
+  labels:
+    {{- include "vorp-agent.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "vorp-agent.clusterName" . }}-read
+subjects:
+- kind: ServiceAccount
+  name: {{ .Values.agent.accessServiceAccountName }}
+  namespace: {{ .Release.Namespace }}
+{{- /* (.Values.metricsStore).namespaces: an install upgraded with --reuse-values from a chart without the key renders no Role. */}}
+{{- range $namespace := ((.Values.metricsStore).namespaces | default list) }}
+{{- if lookup "v1" "Namespace" "" $namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "vorp-agent.clusterName" $ }}-metrics-store
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "vorp-agent.labels" $ | nindent 4 }}
+rules:
+- apiGroups: [""]
+  resources: ["services/proxy"]
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "vorp-agent.clusterName" $ }}-metrics-store
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "vorp-agent.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "vorp-agent.clusterName" $ }}-metrics-store
+subjects:
+- kind: ServiceAccount
+  name: {{ $.Values.agent.accessServiceAccountName }}
+  namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- end }}

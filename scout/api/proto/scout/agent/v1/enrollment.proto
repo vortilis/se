@@ -1,0 +1,138 @@
+syntax = "proto3";
+
+package scout.agent.v1;
+
+import "google/protobuf/timestamp.proto";
+import "scout/agent/v1/tunnel.proto";
+
+option go_package = "vortilis.com/vorpilot/internal/enterprise/gen/go/scout/agent/v1;agentv1";
+
+// AgentEnrollmentService is served on the isolated gateway agent listener.
+// Bootstrap uses server-authenticated TLS plus an enrollment token, and
+// RenewExpiredCertificate server-authenticated TLS plus a CSR signed by the
+// agent's key. All other methods require a current agent certificate on the
+// same TLS 1.3 surface.
+service AgentEnrollmentService {
+  rpc Bootstrap(BootstrapRequest) returns (BootstrapResponse);
+  rpc RenewCertificate(RenewCertificateRequest) returns (RenewCertificateResponse);
+  // Renews the certificate of an agent whose every certificate expired —
+  // typically after the hub was unreachable longer than the certificate TTL —
+  // without a token. The proof is the key: the CSR must be signed by the key
+  // of a certificate the gateway issued in the registration's current trust
+  // epoch, which expired no longer ago than the configured grace. The epoch
+  // does not change. A revoked or removed registration, an agent CA key
+  // change, a still-valid certificate of the epoch or an exceeded grace are
+  // refused: they need explicit recovery (or the ordinary renewal). Unknown
+  // identities all get the same Unauthenticated answer.
+  rpc RenewExpiredCertificate(RenewExpiredCertificateRequest) returns (RenewExpiredCertificateResponse);
+  rpc PublishAccessCredential(PublishAccessCredentialRequest) returns (PublishAccessCredentialResponse);
+  rpc WatchLifecycle(WatchLifecycleRequest) returns (stream WatchLifecycleResponse);
+}
+
+message BootstrapRequest {
+  // Token is carried in the message body so transport/access logs never record
+  // it as request metadata.
+  string token = 1;
+  // Exact opaque value persisted in the spoke installation-identity Secret.
+  string installation_id = 2;
+  // k8suid:v1:<lowercase SHA-256> derived from kube-system Namespace UID.
+  string cluster_fingerprint = 3;
+  string display_name = 4;
+  // DER-encoded PKCS#10 request for an ECDSA P-256 key. The caller may not
+  // choose Subject or SAN values; gateway supplies the authoritative identity.
+  bytes csr_der = 5;
+}
+
+message BootstrapResponse {
+  string cluster_id = 1;
+  string route_host = 2;
+  bytes certificate_pem = 3;
+  bytes ca_bundle_pem = 4;
+  google.protobuf.Timestamp expires_at = 5;
+  // Enrollment returns "Pending". The tunnel proof owns activation.
+  string phase = 6;
+  uint64 identity_revision = 7;
+  uint64 lifecycle_generation = 8;
+}
+
+message RenewCertificateRequest {
+  // DER-encoded PKCS#10 request for a new ECDSA P-256 key. Reusing the current
+  // public key is idempotent and returns its still-valid persisted certificate.
+  bytes csr_der = 1;
+}
+
+message RenewExpiredCertificateRequest {
+  // The registration the expired certificate belongs to.
+  string cluster_id = 1;
+  // Exact opaque value persisted in the spoke installation-identity Secret;
+  // its hash must match the registration.
+  string installation_id = 2;
+  // k8suid:v1:<lowercase SHA-256> derived from kube-system Namespace UID.
+  string cluster_fingerprint = 3;
+  // DER-encoded PKCS#10 request signed by the key of the expired certificate,
+  // with the same constraints as Bootstrap. The new certificate is issued for
+  // this key; the next ordinary renewal rotates it.
+  bytes csr_der = 4;
+}
+
+message RenewCertificateResponse {
+  string cluster_id = 1;
+  string route_host = 2;
+  bytes certificate_pem = 3;
+  bytes ca_bundle_pem = 4;
+  google.protobuf.Timestamp expires_at = 5;
+  google.protobuf.Timestamp renew_after = 6;
+  string phase = 7;
+  uint64 identity_revision = 8;
+  uint64 lifecycle_generation = 9;
+}
+
+// Same fields and meaning as RenewCertificateResponse.
+message RenewExpiredCertificateResponse {
+  string cluster_id = 1;
+  string route_host = 2;
+  bytes certificate_pem = 3;
+  bytes ca_bundle_pem = 4;
+  google.protobuf.Timestamp expires_at = 5;
+  google.protobuf.Timestamp renew_after = 6;
+  string phase = 7;
+  uint64 identity_revision = 8;
+  uint64 lifecycle_generation = 9;
+}
+
+message PublishAccessCredentialRequest {
+  // Local Kubernetes API coordinates. Route and gateway coordinates remain
+  // server-owned and cannot be supplied by the agent.
+  string api_host = 1;
+  uint32 api_port = 2;
+  string tls_server_name = 3;
+  bytes ca_bundle_pem = 4;
+  string bearer_token = 5;
+  google.protobuf.Timestamp expires_at = 6;
+  string audience = 7;
+}
+
+message PublishAccessCredentialResponse {
+  string cluster_id = 1;
+  uint64 access_revision = 2;
+  uint64 identity_revision = 3;
+  uint64 lifecycle_generation = 4;
+  google.protobuf.Timestamp expires_at = 5;
+}
+
+message WatchLifecycleRequest {
+  // Stable only for one running agent process. Reconnecting with the same ID
+  // atomically replaces its older control session on this gateway replica.
+  string instance_id = 1;
+  // The tunnel protocol the agent speaks (tunnel.proto). Zero is an agent
+  // older than it, whose tunnel this hub no longer accepts: the hub marks its
+  // registration as needing an agent upgrade.
+  TunnelProtocolVersion tunnel_protocol = 2;
+}
+
+message WatchLifecycleResponse {
+  string cluster_id = 1;
+  string phase = 2;
+  uint64 identity_revision = 3;
+  uint64 lifecycle_generation = 4;
+}

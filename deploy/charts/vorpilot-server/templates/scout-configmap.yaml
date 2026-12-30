@@ -1,0 +1,118 @@
+{{- $idp := index .Values.idp .Values.idp.provider }}
+{{- include "vorp.validate" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: scout-config
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout
+    {{- include "vorp.labels" . | nindent 4 }}
+data:
+  SCOUT_PORT: {{ .Values.scout.config.port | quote }}
+  HOME: {{ .Values.scout.config.home | quote }}
+  KUBECONFIG: {{ .Values.scout.config.kubeconfig | quote }}
+  SCOUT_LOG_LEVEL: {{ .Values.scout.config.logLevel | quote }}
+  {{- /* json also for values from an older chart without the key (--reuse-values). */}}
+  SCOUT_LOG_FORMAT: {{ .Values.scout.config.logFormat | default "json" | quote }}
+  SCOUT_LOG_OUTPUT: {{ .Values.scout.config.logOutput | quote }}
+  SCOUT_DEBUG_ENABLED: {{ .Values.scout.config.debugEnabled | quote }}
+  {{- include "vorp.metricsPortCheck" . }}
+  {{- if .Values.scout.metrics.enabled }}
+  SCOUT_METRICS_PORT: {{ .Values.scout.metrics.port | quote }}
+  {{- end }}
+  {{- if .Values.scout.metrics.perfDetail }}
+  SCOUT_PERF_DETAIL: {{ .Values.scout.metrics.perfDetail | quote }}
+  {{- end }}
+  {{- include "vorp.clusterSizeIntervalEnv" . | nindent 2 }}
+  SCOUT_ACCESS_LOG: {{ include "vorp.accessLogEnabled" . | quote }}
+  SCOUT_SUBSCRIPTION_REPAIR_INTERVAL: {{ .Values.scout.config.subscriptionRepairInterval | quote }}
+  {{- with .Values.scout.config.informerIdentity }}
+  SCOUT_INFORMER_IDENTITY: {{ . | quote }}
+  {{- end }}
+  {{- /* dig: a release upgraded with --reuse-values from an older chart has no
+         scout.accessScope. Numbers go through int: quote alone prints 1e+06. */}}
+  {{- $accessScope := dig "accessScope" dict .Values.scout }}
+  {{- with $accessScope.maxNamespaces }}
+  SCOUT_ACCESS_SCOPE_MAX_NAMESPACES: {{ int . | quote }}
+  {{- end }}
+  {{- with $accessScope.maxCandidates }}
+  SCOUT_ACCESS_SCOPE_MAX_CANDIDATES: {{ int . | quote }}
+  {{- end }}
+  {{- with $accessScope.refreshTTL }}
+  SCOUT_ACCESS_SCOPE_REFRESH_TTL: {{ . | quote }}
+  {{- end }}
+  SCOUT_LICENSING_REQUIRED: "true"
+  # Perimeter-present reporting flag. Scout treats this as report-only
+  # (surfaced in the diagnostics' `oidc` field); it never gates the
+  # OIDC/session/impersonation paths.
+  SCOUT_OIDC_ENABLED: {{ .Values.oidc.enabled | quote }}
+  SCOUT_LICENSE_MOUNT_PATH: "/etc/scout/license"
+  {{- /* dig: values from an older chart (--reuse-values) have no scout.licensing. */}}
+  SCOUT_LICENSE_UI_HIDDEN: {{ dig "licensing" "uiHidden" false .Values.scout | quote }}
+  SCOUT_OIDC_ISSUER: {{ $idp.issuerUrl | quote }}
+  SCOUT_OIDC_JWKS_URL: {{ $idp.jwksUrl | quote }}
+  SCOUT_OIDC_AUDIENCE: {{ include "vorp.oidcAudience" . | quote }}
+  SCOUT_OIDC_EMAIL_CLAIM: {{ include "vorp.oidcClaim" (list . "emailClaim") | quote }}
+  SCOUT_OIDC_GROUPS_CLAIM: {{ include "vorp.oidcClaim" (list . "groupsClaim") | quote }}
+  SCOUT_OIDC_TOKEN_CACHE_TTL: {{ .Values.scout.config.oidc.tokenCacheTtl | quote }}
+  SCOUT_OIDC_TOKEN_CACHE_SIZE: {{ .Values.scout.config.oidc.tokenCacheSize | quote }}
+  SCOUT_ADMIN_GROUPS: {{ .Values.scout.config.adminGroups | quote }}
+  {{- /* dig: a release upgraded with --reuse-values keeps the values of the
+         chart it was installed from, which lack these keys. An empty value
+         reaches Scout as set-but-empty (no prefix / no viewer groups). */}}
+  SCOUT_IMPERSONATE_GROUP_PREFIX: {{ dig "impersonateGroupPrefix" "vorpilot:" .Values.scout.config | toString | quote }}
+  SCOUT_VIEWER_GROUPS: {{ dig "viewerGroups" "" .Values.scout.config | toString | quote }}
+  SCOUT_USER_GROUPS_ENABLED: {{ include "vorp.userGroups" . | quote }}
+  SCOUT_SESSION_TTL: {{ .Values.scout.config.sessionTTL | quote }}
+  SCOUT_INTROSPECTION_URL: {{ $idp.introspectUrl | quote }}
+  SCOUT_INTROSPECTION_TIMEOUT: {{ .Values.scout.config.introspectionTimeout | quote }}
+  {{- if eq (include "vorp.portForwardEnabled" .) "true" }}
+  {{- $pfLimits := include "vorp.portForwardLimits" . | fromJson }}
+  # Returned to browser clients so scout-pf can attach through the same public
+  # gRPC-Web/TLS perimeter instead of an unusable pod-local default.
+  SCOUT_PF_PUBLIC_SERVER_ADDRESS: {{ printf "grpcs://%s:%s" .Values.gateway.hostname (include "vorp.publicPort" .) | quote }}
+  {{- if .Values.scout.portForward.limits }}
+  SCOUT_PF_MAX_REMOTE_SESSIONS: {{ $pfLimits.maxRemoteSessions | quote }}
+  SCOUT_PF_MAX_SESSIONS_PER_OWNER: {{ $pfLimits.maxSessionsPerOwner | quote }}
+  SCOUT_PF_MAX_CONNECTIONS_PER_SESSION: {{ $pfLimits.maxConnectionsPerSession | quote }}
+  {{- end }}
+  # Private leader authority consumed only by the dedicated Scout PF runtime.
+  SCOUT_PF_AUTHORITY_ENABLED: "true"
+  SCOUT_PF_AUTHORITY_LISTEN_ADDRESS: {{ printf "0.0.0.0:%v" .Values.scout.portForward.authority.port | quote }}
+  SCOUT_PF_AUTHORITY_TLS_CERT_FILE: "/etc/scout/pf-authority/tls.crt"
+  SCOUT_PF_AUTHORITY_TLS_KEY_FILE: "/etc/scout/pf-authority/tls.key"
+  SCOUT_PF_AUTHORITY_ALLOWED_NAMESPACE: {{ .Values.namespace | quote }}
+  SCOUT_PF_AUTHORITY_ALLOWED_SERVICE_ACCOUNT: "scout-pf"
+  SCOUT_PF_AUTHORITY_AUDIENCE: {{ .Values.scout.portForward.authority.audience | quote }}
+  {{- end }}
+  {{- if eq (include "vorp.kubeAccessEnabled" .) "true" }}
+  # kubectl access through the hub: the hub's token service and the
+  # scout-kube-proxy role read the same values.
+  {{- /* Every Scout of the hub validates these values: a stream limit above the
+         request limit would put the whole hub in a crash loop, so the render
+         refuses it instead. Both hops to kube-proxy are HTTP/1.1, so the Envoy
+         connection cap counts every request in flight: below the replicas'
+         streams plus room for short requests (one user's whole request budget
+         per replica) it would refuse with a bare 503 what kube-proxy admits, and
+         become the real limit unseen. Refused as well. */}}
+  {{- $requestsPerUser := int (include "vorp.kubeAccess" (list . "limits" "requestsPerUser" 256)) }}
+  {{- $streamsPerUser := int (include "vorp.kubeAccess" (list . "limits" "streamsPerUser" 128)) }}
+  {{- $streams := int (include "vorp.kubeAccess" (list . "limits" "streams" 2048)) }}
+  {{- $replicas := int (include "vorp.kubeAccess" (list . "replicas" 2)) }}
+  {{- $maxConnections := int (include "vorp.kubeAccess" (list . "maxConnections" 6144)) }}
+  {{- if gt $streamsPerUser $requestsPerUser }}
+  {{- fail "scout.kubeAccess.limits.streamsPerUser must not exceed requestsPerUser" }}
+  {{- end }}
+  {{- if lt $maxConnections (mul $replicas (add $streams $requestsPerUser)) }}
+  {{- fail (printf "scout.kubeAccess.maxConnections (%d) must be at least replicas (%d) x (limits.streams (%d) + limits.requestsPerUser (%d))" $maxConnections $replicas $streams $requestsPerUser) }}
+  {{- end }}
+  SCOUT_KUBE_ACCESS_ENABLED: "true"
+  SCOUT_KUBE_ACCESS_MAX_REQUESTS_PER_USER: {{ $requestsPerUser | quote }}
+  SCOUT_KUBE_ACCESS_MAX_STREAMS_PER_USER: {{ $streamsPerUser | quote }}
+  SCOUT_KUBE_ACCESS_TRUSTED_HOPS: {{ include "vorp.kubeAccess" (list . "trustedProxyHops" 1) | quote }}
+  SCOUT_KUBE_ACCESS_MAX_STREAMS: {{ $streams | quote }}
+  {{- if include "vorp.kubeAccess" (list . "caBundle" "") }}
+  SCOUT_KUBE_ACCESS_CA_FILE: "/etc/scout/kube-access-ca/ca.crt"
+  {{- end }}
+  {{- end }}

@@ -1,0 +1,79 @@
+# Scout of VorPilot Server, built from source for the platform the
+# build targets. build/images.sh calls it.
+#
+# This repository is an extension of the open core, github.com/vortilis/vorpilot:
+# its scout/ is compiled as the core's internal/enterprise. The context is this
+# repository's root; the core comes as a context of its own, named core:
+#
+#   docker buildx build -f build/docker/Dockerfile.scout \
+#     --build-context core=https://github.com/vortilis/vorpilot.git#<commit> .
+#
+# A plain Go build: -trimpath keeps the build machine's paths out, and the build
+# info stays, so a scanner reads the binary's modules. The builder runs on the
+# build platform and cross-compiles. Its Go must be the toolchain line of go.mod.
+# Pinned by index digest: bump tag and digest together, in Dockerfile.web too.
+ARG GO_BUILDER_IMAGE=golang:1.26.12-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe
+FROM --platform=$BUILDPLATFORM ${GO_BUILDER_IMAGE} AS builder
+
+# Never fetch another toolchain: the check below names the mismatch instead.
+ENV GOTOOLCHAIN=local
+WORKDIR /src
+# The modules first, so a source change reuses this layer. The two modules build as
+# one workspace, with the core's Go.
+COPY --from=core go.mod go.sum ./
+COPY scout/go.mod scout/go.sum internal/enterprise/
+RUN toolchain="$(awk '$1 == "toolchain" { print $2 }' go.mod)" && \
+    { [ "$(go env GOVERSION)" = "$toolchain" ] || \
+      { echo "error: Go $toolchain required (go.mod toolchain line), the builder has $(go env GOVERSION)" >&2; exit 1; }; } && \
+    go work init . ./internal/enterprise && \
+    go work edit -toolchain="$toolchain" && \
+    go mod download
+
+COPY --from=core pkg/ pkg/
+COPY --from=core gen/ gen/
+COPY --from=core internal/ internal/
+COPY scout/ internal/enterprise/
+
+ARG VERSION=dev
+# production, or staging: a build that talks to the staging license server.
+ARG BUILD_ENV=production
+# Set by BuildKit from the platform; empty with a builder that does not set it.
+ARG TARGETARCH
+# What Go compiled stays with the builder, in one cache for each build: Go clears a cache
+# of what nobody used for five days, so after a pause the first build would clear it of
+# what the next one needs.
+RUN --mount=type=cache,id=vorpilot-go-scout-$TARGETARCH,target=/root/.cache/go-build \
+    [ -n "$TARGETARCH" ] || { echo "error: TARGETARCH is empty" >&2; exit 1; }; \
+    case "$BUILD_ENV" in production) tags= ;; staging) tags=vorpilot_staging ;; \
+      *) echo "error: BUILD_ENV is production or staging, not $BUILD_ENV" >&2; exit 1 ;; esac; \
+    GOOS=linux GOARCH="$TARGETARCH" CGO_ENABLED=0 \
+    go build ${tags:+-tags "$tags"} -trimpath \
+      -ldflags "-s -w -X vortilis.com/vorpilot/internal/version.Version=${VERSION}" \
+      -o /out/scout ./internal/enterprise/cmd/scout
+
+# The licenses of everything compiled in.
+COPY build/docker/go-licenses.sh /usr/local/bin/
+RUN GOOS=linux GOARCH="$TARGETARCH" CGO_ENABLED=0 go-licenses.sh /out/licenses/third-party ./internal/enterprise/cmd/scout
+
+# Pinned by index digest, so the base cannot change between a scan and a publish;
+# bump tag and digest together. The only stage with packages that no lock holds: a release
+# builds it anew by its name.
+FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS runtime
+
+RUN apk add --no-cache ca-certificates tzdata
+
+COPY --from=builder /out/scout /usr/local/bin/scout
+COPY --from=builder /out/licenses/ /licenses/
+COPY --from=core LICENSE NOTICE /licenses/vorpilot/
+COPY LICENSE NOTICE /licenses/
+
+LABEL org.opencontainers.image.title="vorpilot-scout" \
+      org.opencontainers.image.description="VorPilot Server backend" \
+      org.opencontainers.image.source="https://github.com/vortilis/se" \
+      org.opencontainers.image.url="https://vortilis.com" \
+      org.opencontainers.image.vendor="Vortilis" \
+      org.opencontainers.image.licenses="Elastic-2.0 AND Apache-2.0"
+
+EXPOSE 50051
+
+ENTRYPOINT ["scout"]

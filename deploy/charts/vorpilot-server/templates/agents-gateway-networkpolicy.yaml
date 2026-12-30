@@ -1,0 +1,41 @@
+{{- if and (eq (include "vorp.agentsEnabled" .) "true") .Values.networkPolicy.tunnelGatewayIngress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: scout-tunnel-gateway-ingress
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-tunnel-gateway
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: scout-tunnel-gateway
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: scout
+    - podSelector:
+        matchLabels:
+          app: scout-pf
+    - podSelector:
+        matchLabels:
+          app: scout-kube-proxy
+    ports:
+    - protocol: TCP
+      port: {{ .Values.agents.gateway.port }}
+    - protocol: TCP
+      port: {{ include "vorp.agentTunnel" (list . "scoutPort") }}
+  # The agent listeners are authenticated by enrollment token or current agent
+  # mTLS identity. The agent ingress exposes this same surface through :443;
+  # agents inside the hub cluster reach it directly.
+  - ports:
+    - protocol: TCP
+      port: {{ .Values.agents.gateway.bootstrapPort }}
+    - protocol: TCP
+      port: {{ include "vorp.agentTunnel" (list . "agentPort") }}
+  {{- include "vorp.metricsIngressRule" . | nindent 2 }}
+{{- end }}

@@ -1,0 +1,48 @@
+VorPilot Server
+Copyright 2026 The VorPilot Authors
+
+VorPilot Server is licensed under the Elastic License 2.0 (see LICENSE). The
+VorPilot Authors are named in AUTHORS at https://github.com/vortilis/se.
+
+The limits of a hub without a key, on the number of people who work with it at the
+same time and on how long a kubectl lease lasts, are license key functionality in
+the sense of that license: they may not be moved, changed, disabled or circumvented.
+
+It is built together with VorPilot (https://github.com/vortilis/vorpilot),
+licensed under the Apache License, Version 2.0, and with third-party software
+under its own licenses. The images carry them in /licenses: VorPilot's LICENSE and
+NOTICE, the licenses of the Go modules, and the list of the web UI's packages with
+their notices. The packages of the base images (Alpine Linux, nginx) keep their own
+licenses; each image's SBOM lists them.
+
+scout/remotecluster/conn_deadline.go is adapted from the Go standard library
+(net/pipe.go), and scout/netlimit/listener.go from golang.org/x/net
+(netutil/listen.go), both under this license:
+
+Copyright 2009 The Go Authors.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google LLC nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

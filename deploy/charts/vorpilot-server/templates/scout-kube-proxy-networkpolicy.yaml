@@ -1,0 +1,29 @@
+{{- /*
+scout-kube-proxy takes requests only from the internal Envoy: the token is
+the only authentication, and the edge is where TLS ends.
+*/ -}}
+{{- if eq (include "vorp.kubeAccessEnabled" .) "true" }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: scout-kube-proxy-ingress
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-kube-proxy
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: scout-kube-proxy
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: envoy
+    ports:
+    - protocol: TCP
+      port: {{ include "vorp.kubeAccess" (list . "port" 8080) }}
+  {{- include "vorp.metricsIngressRule" . | nindent 2 }}
+{{- end }}

@@ -1,0 +1,9 @@
+{{- /*
+The agents' registrations (RemoteClusterRegistration): one CRD per cluster.
+Its definition lives in the vorpilot-crds chart (_crds.tpl, linked here); the
+release with agents.crd.create renders it unless another release owns it
+(vorp.hubCRD). Kept on uninstall.
+*/ -}}
+{{- if and (eq (include "vorp.agentsEnabled" .) "true") .Values.agents.crd.create }}
+{{- include "vorp.hubCRD" (dict "root" . "name" "remoteclusterregistrations.agents.vortilis.com" "template" "vorpilot-crds.remoteclusterregistrations" "app" "scout-tunnel-gateway") }}
+{{- end }}

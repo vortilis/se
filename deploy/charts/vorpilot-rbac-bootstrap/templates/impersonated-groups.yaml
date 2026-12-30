@@ -1,0 +1,204 @@
+{{- /*
+  Kubernetes RBAC for the impersonated OIDC groups on the TARGET cluster.
+
+  Rendered when impersonatedGroups.enabled=true (the default), for the groups
+  the values list and nothing else: admin groups → cluster-admin, viewer groups
+  → view and read access to nodes, plus the installation's own lists. The lists
+  are empty by default, so a plain install binds no group. The impersonator SA
+  (serviceaccount.yaml) is separate infrastructure. Never in Server CE
+  (ce=true): it does not impersonate, so a binding would serve nobody.
+
+  Every subject is `kind: Group` named `<groupPrefix><group>`: Server
+  impersonates the caller with the token's groups, each with its prefix, so
+  authorization is evaluated against the prefixed group. A subject in the
+  reserved system: namespace is refused (the subject helper). Object names carry
+  the group without the prefix, are prefixed with the SA name to avoid
+  colliding with unrelated cluster RBAC — also when serviceAccount.create=false
+  (agent clusters) — and end in a hash of the release (objectName): the
+  bindings of two releases on one cluster (the agents of two hubs, or an agent
+  and a standalone release) never collide, and binding the same group twice
+  only grants it twice. Capability ClusterRoles and namespaces keep the names
+  the values give them: they are the installation's own.
+
+  Keys are read with dig: a release upgraded with --reuse-values keeps the
+  values of the chart it was installed from, which may lack them.
+*/ -}}
+{{- $groups := .Values.impersonatedGroups | default dict }}
+{{- if and $groups.enabled (not (include "vorp-rbac-bootstrap.ce" .)) }}
+{{- $top := . }}
+{{- $sa := include "vorp-rbac-bootstrap.saName" . }}
+{{- $groupPrefix := include "vorp-rbac-bootstrap.groupPrefix" . }}
+{{- /* ── Default bindings: admin groups → cluster-admin, viewer groups → view ── */}}
+{{- $admins := dig "adminGroups" (list) $groups | default (list) }}
+{{- $viewers := dig "viewerGroups" (list) $groups | default (list) }}
+{{- range $binding := list (list "admin" "cluster-admin" $admins) (list "view" "view" $viewers) }}
+{{- $infix := index $binding 0 }}
+{{- $role := index $binding 1 }}
+{{- range $group := index $binding 2 | uniq }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "vorp-rbac-bootstrap.objectName" (list $top (printf "%s-%s-%s" $sa $infix (include "vorp-rbac-bootstrap.groupNamePart" $group))) | quote }}
+  labels:
+    {{- include "vorp-rbac-bootstrap.labels" $top | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $role }}
+subjects:
+- kind: Group
+  name: {{ include "vorp-rbac-bootstrap.subject" (list $groupPrefix $group) | quote }}
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
+{{- end }}
+{{- /* ── Viewer groups may also read nodes: `view` has no nodes, so
+       without this a viewer sees no Nodes table and no node usage in Cluster
+       Dashboard. Node objects only — no nodes/proxy, no kubelet access. ── */}}
+{{- if $viewers }}
+{{- $viewNodes := include "vorp-rbac-bootstrap.objectName" (list $top (printf "%s-view-nodes" $sa)) }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $viewNodes | quote }}
+  labels:
+    {{- include "vorp-rbac-bootstrap.labels" $top | nindent 4 }}
+rules:
+- apiGroups: [""]
+  resources: ["nodes"]
+  verbs: ["get", "list", "watch"]
+{{- range $group := $viewers | uniq }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  {{- /* "-nodes-", not "-view-nodes-": a viewer group named nodes-<x> would give its
+         view binding the same name as this one of group <x>. */}}
+  name: {{ include "vorp-rbac-bootstrap.objectName" (list $top (printf "%s-nodes-%s" $sa (include "vorp-rbac-bootstrap.groupNamePart" $group))) | quote }}
+  labels:
+    {{- include "vorp-rbac-bootstrap.labels" $top | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $viewNodes | quote }}
+subjects:
+- kind: Group
+  name: {{ include "vorp-rbac-bootstrap.subject" (list $groupPrefix $group) | quote }}
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
+{{- end }}
+{{- /* ── The installation's own lists. A group may appear in them more than once:
+       all entries are counted first, so that each name stands for one group and
+       one role (grantName); $bound leaves out an entry given twice. ── */}}
+{{- $clusterBindings := dig "clusterBindings" (list) $groups | default (list) }}
+{{- $namespaceBindings := dig "namespaceBindings" (list) $groups | default (list) }}
+{{- $capabilities := dig "capabilities" (list) $groups | default (list) }}
+{{- $grants := dict }}
+{{- range $clusterBindings }}
+{{- include "vorp-rbac-bootstrap.countGrant" (list $grants "" (printf "%s-grp-%s" $sa (include "vorp-rbac-bootstrap.groupNamePart" .group)) .group .clusterRole) }}
+{{- end }}
+{{- range $namespaceBindings }}
+{{- include "vorp-rbac-bootstrap.countGrant" (list $grants .namespace (printf "%s-grp-%s" $sa (include "vorp-rbac-bootstrap.groupNamePart" .group)) .group .role) }}
+{{- end }}
+{{- range $capabilities }}
+{{- include "vorp-rbac-bootstrap.countGrant" (list $grants "" (printf "%s-grp-cap-%s" $sa (include "vorp-rbac-bootstrap.groupNamePart" .group)) .group .name) }}
+{{- end }}
+{{- $bound := dict }}
+{{- /* ── Cluster-scoped role bindings (builtin or custom ClusterRole) ── */}}
+{{- range $clusterBindings }}
+{{- $name := include "vorp-rbac-bootstrap.grantName" (list $top $grants "" (printf "%s-grp-%s" $sa (include "vorp-rbac-bootstrap.groupNamePart" .group)) .group .clusterRole) }}
+{{- if not (hasKey $bound (printf "/%s" $name)) }}
+{{- $_ := set $bound (printf "/%s" $name) true }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name | quote }}
+  labels:
+    {{- include "vorp-rbac-bootstrap.labels" $top | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .clusterRole | quote }}
+subjects:
+- kind: Group
+  name: {{ include "vorp-rbac-bootstrap.subject" (list $groupPrefix .group) | quote }}
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
+{{- end }}
+{{- /* ── Namespaced role bindings (+ optional namespace creation) ── */}}
+{{- $created := dict }}
+{{- range $namespaceBindings }}
+{{- if and .createNamespace (not (hasKey $created .namespace)) }}
+{{- $_ := set $created .namespace true }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .namespace | quote }}
+  labels:
+    {{- include "vorp-rbac-bootstrap.labels" $top | nindent 4 }}
+{{- end }}
+{{- $name := include "vorp-rbac-bootstrap.grantName" (list $top $grants .namespace (printf "%s-grp-%s" $sa (include "vorp-rbac-bootstrap.groupNamePart" .group)) .group .role) }}
+{{- if not (hasKey $bound (printf "%s/%s" .namespace $name)) }}
+{{- $_ := set $bound (printf "%s/%s" .namespace $name) true }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name | quote }}
+  namespace: {{ .namespace | quote }}
+  labels:
+    {{- include "vorp-rbac-bootstrap.labels" $top | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .role | quote }}
+subjects:
+- kind: Group
+  name: {{ include "vorp-rbac-bootstrap.subject" (list $groupPrefix .group) | quote }}
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
+{{- end }}
+{{- /* ── Additive capability ClusterRoles + their bindings. Several groups may
+       have the same capability: one ClusterRole then, with the same rules. ── */}}
+{{- $roles := dict }}
+{{- range $capabilities }}
+{{- $rules := toJson .rules }}
+{{- if ne (get $roles .name | default $rules) $rules }}
+{{- fail (printf "impersonatedGroups.capabilities: %q is listed twice with different rules; give each set of rules a name of its own" .name) }}
+{{- end }}
+{{- if not (hasKey $roles .name) }}
+{{- $_ := set $roles .name $rules }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .name | quote }}
+  labels:
+    {{- include "vorp-rbac-bootstrap.labels" $top | nindent 4 }}
+rules:
+  {{- toYaml .rules | nindent 2 }}
+{{- end }}
+{{- $name := include "vorp-rbac-bootstrap.grantName" (list $top $grants "" (printf "%s-grp-cap-%s" $sa (include "vorp-rbac-bootstrap.groupNamePart" .group)) .group .name) }}
+{{- if not (hasKey $bound (printf "/%s" $name)) }}
+{{- $_ := set $bound (printf "/%s" $name) true }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name | quote }}
+  labels:
+    {{- include "vorp-rbac-bootstrap.labels" $top | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .name | quote }}
+subjects:
+- kind: Group
+  name: {{ include "vorp-rbac-bootstrap.subject" (list $groupPrefix .group) | quote }}
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
+{{- end }}
+{{- end }}

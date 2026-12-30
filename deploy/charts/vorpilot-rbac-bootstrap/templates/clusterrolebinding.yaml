@@ -1,0 +1,16 @@
+{{- if include "vorp-rbac-bootstrap.createServiceAccount" . }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "vorp-rbac-bootstrap.saName" . }}
+  labels:
+    {{- include "vorp-rbac-bootstrap.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "vorp-rbac-bootstrap.saName" . }}
+subjects:
+- kind: ServiceAccount
+  name: {{ include "vorp-rbac-bootstrap.saName" . }}
+  namespace: {{ include "vorp-rbac-bootstrap.saNamespace" . }}
+{{- end }}

@@ -1,0 +1,31 @@
+# Leader-only Scout service: the pod with the scout-role=leader label, which
+# Scout patches on its own pod on lease acquire/release. Envoy finds the leader
+# by a health check first (scout_leader_hc in envoy-configmap.yaml); this
+# Service is the fallback member of scout_leader_cluster while no pod passes
+# that check (a rolling update from Scout pods without it, failing checks).
+#
+# Headless: DNS answers with the leader pod's own address, so Envoy sees the
+# leader change as a new host when it re-resolves, moves new requests there
+# and drains the connection to the former leader. Behind a cluster IP Envoy saw
+# one unchanging host and kept its open connection, which the node's
+# connection tracking had pinned to the former leader, so every leader-only
+# call was refused. The cluster IP of an existing Service cannot change in
+# place: upgrading a release whose Service still has a cluster IP needs the
+# Service deleted first.
+apiVersion: v1
+kind: Service
+metadata:
+  name: scout-leader-svc
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    app: scout
+    scout-role: leader
+  ports:
+  - port: {{ .Values.scout.port }}
+    targetPort: {{ .Values.scout.port }}
+    name: grpc

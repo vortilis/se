@@ -1,0 +1,458 @@
+syntax = "proto3";
+
+package scout.internal.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "vortilis.com/vorpilot/internal/enterprise/gen/go/scout/control/v1;controlv1";
+
+// RemoteClusterRegistryService is an internal mTLS surface. Registration
+// methods expose only durable metadata; access payloads use their separate
+// per-cluster read/watch methods and live connections remain replica-local.
+service RemoteClusterRegistryService {
+  rpc ResolveRegistration(ResolveRegistrationRequest) returns (ResolveRegistrationResponse);
+  rpc GetRegistration(GetRegistrationRequest) returns (GetRegistrationResponse);
+  rpc ListRegistrations(ListRegistrationsRequest) returns (ListRegistrationsResponse);
+  rpc WatchRegistrations(WatchRegistrationsRequest) returns (stream WatchRegistrationsResponse);
+  rpc CreateEnrollmentToken(CreateEnrollmentTokenRequest) returns (CreateEnrollmentTokenResponse);
+  rpc CreateAgentRecoveryToken(CreateAgentRecoveryTokenRequest) returns (CreateAgentRecoveryTokenResponse);
+  rpc RevokeEnrollmentToken(RevokeEnrollmentTokenRequest) returns (RevokeEnrollmentTokenResponse);
+  rpc RevokeAgentAccess(RevokeAgentAccessRequest) returns (RevokeAgentAccessResponse);
+  rpc GetAccessCredential(GetAccessCredentialRequest) returns (GetAccessCredentialResponse);
+  rpc WatchAccessCredential(WatchAccessCredentialRequest) returns (stream WatchAccessCredentialResponse);
+  // The non-secret token inventory and the public parameters a spoke
+  // needs for its first Helm install. Both are read-only.
+  rpc ListEnrollmentTokens(ListEnrollmentTokensRequest) returns (ListEnrollmentTokensResponse);
+  rpc GetAgentInstallParameters(GetAgentInstallParametersRequest) returns (GetAgentInstallParametersResponse);
+  // Deletes a REVOKED registration for good and marks its installation
+  // removed for ever (FailedPrecondition unless REVOKED; Aborted if it changed
+  // meanwhile). An interrupted recovery is finished first, which leaves the
+  // registration PENDING, so the answer is then FailedPrecondition.
+  rpc RemoveAgentRegistration(RemoveAgentRegistrationRequest) returns (RemoveAgentRegistrationResponse);
+  // The agent tunnels THIS gateway replica holds right now. Each
+  // replica answers for itself; the Scout replica that runs the catalog asks
+  // every ready replica and counts on how many of them an agent cluster is
+  // connected.
+  rpc ListLiveTunnels(ListLiveTunnelsRequest) returns (ListLiveTunnelsResponse);
+  // Clears a registration's "agent upgrade required" mark. The
+  // catalog calls it for a marked cluster its census sees connected:
+  // only an agent that speaks the current tunnel protocol connects, so the
+  // mark is stale (an old instance's lifecycle stream set it on a replica the
+  // new agent does not hold).
+  rpc ClearAgentUpgradeRequired(ClearAgentUpgradeRequiredRequest) returns (ClearAgentUpgradeRequiredResponse);
+  // Sets (non-empty display_name) or clears (empty) the hub's override of a
+  // registration's display name; the agent's own name stays in the
+  // registration and applies again once the override is cleared. NotFound for
+  // an unknown cluster.
+  rpc SetRegistrationDisplayName(SetRegistrationDisplayNameRequest) returns (SetRegistrationDisplayNameResponse);
+}
+
+message SetRegistrationDisplayNameRequest {
+  string cluster_id = 1;
+  string display_name = 2;
+}
+
+message SetRegistrationDisplayNameResponse {
+  RemoteClusterRegistration registration = 1;
+}
+
+message ClearAgentUpgradeRequiredRequest {
+  string cluster_id = 1;
+}
+
+message ClearAgentUpgradeRequiredResponse {
+  // False when the registration carried no mark.
+  bool changed = 1;
+}
+
+enum RemoteClusterProvider {
+  REMOTE_CLUSTER_PROVIDER_UNSPECIFIED = 0;
+  REMOTE_CLUSTER_PROVIDER_AGENT = 1;
+  REMOTE_CLUSTER_PROVIDER_DIRECT = 2;
+}
+
+enum RemoteClusterRegistrationPhase {
+  REMOTE_CLUSTER_REGISTRATION_PHASE_UNSPECIFIED = 0;
+  REMOTE_CLUSTER_REGISTRATION_PHASE_PENDING = 1;
+  REMOTE_CLUSTER_REGISTRATION_PHASE_ACTIVE = 2;
+  REMOTE_CLUSTER_REGISTRATION_PHASE_REVOKED = 3;
+  REMOTE_CLUSTER_REGISTRATION_PHASE_ERROR = 4;
+}
+
+enum ClusterVisibilityMode {
+  CLUSTER_VISIBILITY_MODE_UNSPECIFIED = 0;
+  CLUSTER_VISIBILITY_MODE_ALL_AUTHENTICATED = 1;
+  CLUSTER_VISIBILITY_MODE_GROUPS = 2;
+  CLUSTER_VISIBILITY_MODE_ADMIN_ONLY = 3;
+}
+
+message AgentInstallationIdentity {
+  string installation_id_hash = 1;
+  string cluster_fingerprint = 2;
+}
+
+// ClusterVisibilityPolicy is versioned independently from the registration
+// schema. Unused: by design every cluster visibility policy,
+// direct and agent, is kept in the Secret scout-cluster-visibility, written only
+// through scout.v1.ClusterVisibilityService. The registry still persists
+// this field (UNSPECIFIED on create) and echoes it on the wire, but no
+// visibility decision reads it; it stays for wire and CRD schema
+// compatibility.
+message ClusterVisibilityPolicy {
+  uint32 schema_version = 1;
+  ClusterVisibilityMode mode = 2;
+  repeated string groups = 3;
+}
+
+// ClusterMetadata is a registration's free attributes, bounded by the CRD schema.
+message ClusterMetadata {
+  uint32 schema_version = 1;
+  map<string, string> attributes = 2;
+}
+
+message RemoteClusterRegistration {
+  uint32 schema_version = 1;
+  string cluster_id = 2;
+  string resource_version = 3;
+  int64 generation = 4;
+  RemoteClusterProvider provider = 5;
+  // The published name: the hub's override (display_name_overridden) or the
+  // agent's (agent_display_name).
+  string display_name = 6;
+  string route_host = 7;
+  AgentInstallationIdentity identity = 8;
+  ClusterVisibilityPolicy visibility = 9;
+  ClusterMetadata metadata = 10;
+  string credential_secret_name = 11;
+  RemoteClusterRegistrationPhase phase = 12;
+  google.protobuf.Timestamp created_at = 13;
+  google.protobuf.Timestamp updated_at = 14;
+  uint64 identity_revision = 15;
+  string agent_credential_secret_name = 16;
+  uint64 lifecycle_generation = 17;
+  // The agent connected with a version older than this hub's tunnel
+  // protocol and must be upgraded; cleared by its first tunnel of the
+  // current protocol.
+  bool agent_upgrade_required = 18;
+  // The name the agent reports.
+  string agent_display_name = 19;
+  // display_name is the hub's override.
+  bool display_name_overridden = 20;
+}
+
+message ResolveRegistrationRequest {
+  // installation_id is an opaque random value persisted by the spoke agent.
+  // Its exact UTF-8 bytes are identity-significant: the server does not trim or
+  // normalize it. It is accepted only here and never stored verbatim.
+  string installation_id = 1;
+  string cluster_fingerprint = 2;
+  string display_name = 3;
+}
+
+message ResolveRegistrationResponse {
+  RemoteClusterRegistration registration = 1;
+  bool created = 2;
+}
+
+message GetRegistrationRequest {
+  string cluster_id = 1;
+}
+
+message GetRegistrationResponse {
+  RemoteClusterRegistration registration = 1;
+  // Latest expiry among the agent certificates of the registration's current
+  // trust epoch; unset when there is none (not enrolled yet, revoked, agent
+  // enrollment off). May be in the past.
+  google.protobuf.Timestamp agent_certificate_expires_at = 2;
+  // Until when an agent whose certificates all expired may still renew without
+  // recovery: agent_certificate_expires_at plus the gateway's grace. Unset when
+  // the renewal after expiry is off or agent_certificate_expires_at is unset.
+  google.protobuf.Timestamp agent_certificate_renewable_until = 3;
+}
+
+message ListRegistrationsRequest {
+  // Zero uses the server default. Values above the server maximum are rejected.
+  uint32 page_size = 1;
+  // Opaque Kubernetes continue token returned by the previous page.
+  string continue_token = 2;
+}
+
+message ListRegistrationsResponse {
+  repeated RemoteClusterRegistration registrations = 1;
+  // Kubernetes resourceVersion is opaque and must never be parsed or ordered.
+  string resource_version = 2;
+  // Empty marks the last page in this atomic Kubernetes list snapshot.
+  string continue_token = 3;
+}
+
+message WatchRegistrationsRequest {
+  // Empty starts with a complete snapshot. A non-empty opaque value resumes
+  // strictly after that Kubernetes resourceVersion.
+  string after_resource_version = 1;
+}
+
+enum RegistrationChangeType {
+  REGISTRATION_CHANGE_TYPE_UNSPECIFIED = 0;
+  REGISTRATION_CHANGE_TYPE_ADDED = 1;
+  REGISTRATION_CHANGE_TYPE_MODIFIED = 2;
+  REGISTRATION_CHANGE_TYPE_DELETED = 3;
+}
+
+message RegistrationSnapshot {
+  repeated RemoteClusterRegistration registrations = 1;
+  // True when the server relisted after the requested/watch revision expired.
+  bool resync = 2;
+  // Zero-based message chunk within the snapshot identified by resource_version.
+  uint32 chunk_index = 3;
+  // True only on the final chunk. Consumers swap the collected snapshot then.
+  bool complete = 4;
+}
+
+message RegistrationChange {
+  RegistrationChangeType type = 1;
+  RemoteClusterRegistration registration = 2;
+}
+
+message WatchRegistrationsResponse {
+  string resource_version = 1;
+
+  oneof event_type {
+    RegistrationSnapshot snapshot = 10;
+    RegistrationChange change = 11;
+  }
+}
+
+message CreateEnrollmentTokenRequest {
+  int64 ttl_seconds = 1;
+  uint32 max_installations = 2;
+  string created_by = 3;
+}
+
+message CreateAgentRecoveryTokenRequest {
+  string cluster_id = 1;
+  int64 ttl_seconds = 2;
+  string created_by = 3;
+}
+
+message CreateEnrollmentTokenResponse {
+  string token_id = 1;
+  string token = 2;
+  google.protobuf.Timestamp expires_at = 3;
+  uint32 max_installations = 4;
+  bool recovery = 5;
+  string recovery_cluster_id = 6;
+}
+
+message CreateAgentRecoveryTokenResponse {
+  string token_id = 1;
+  string token = 2;
+  google.protobuf.Timestamp expires_at = 3;
+  uint32 max_installations = 4;
+  bool recovery = 5;
+  string recovery_cluster_id = 6;
+}
+
+message RevokeEnrollmentTokenRequest {
+  string token_id = 1;
+}
+
+message RevokeEnrollmentTokenResponse {}
+
+message RevokeAgentAccessRequest {
+  string cluster_id = 1;
+}
+
+message RevokeAgentAccessResponse {
+  string cluster_id = 1;
+  RemoteClusterRegistrationPhase phase = 2;
+  uint64 identity_revision = 3;
+  uint64 lifecycle_generation = 4;
+}
+
+// EnrollmentTokenInfo is the inventory view of one token. Neither the token
+// digest nor the authorized installation hashes leave the gateway; only their
+// count does.
+message EnrollmentTokenInfo {
+  string token_id = 1;
+  bool recovery = 2;
+  string recovery_cluster_id = 3;
+  string created_by = 4;
+  google.protobuf.Timestamp created_at = 5;
+  // A past value is possible: expired tokens stay listed until the periodic
+  // cleanup removes them, and they no longer authorize anything.
+  google.protobuf.Timestamp expires_at = 6;
+  uint32 max_installations = 7;
+  uint32 used_installations = 8;
+}
+
+message ListEnrollmentTokensRequest {
+  // Zero uses the server default. Values above the server maximum are rejected.
+  uint32 page_size = 1;
+  // Opaque Kubernetes continue token returned by the previous page.
+  string continue_token = 2;
+}
+
+message ListEnrollmentTokensResponse {
+  // Kubernetes list order (by token ID), not creation order.
+  repeated EnrollmentTokenInfo tokens = 1;
+  // Empty marks the last page.
+  string continue_token = 2;
+}
+
+message RemoveAgentRegistrationRequest {
+  string cluster_id = 1;
+}
+
+message RemoveAgentRegistrationResponse {}
+
+message GetAgentInstallParametersRequest {}
+
+// GetAgentInstallParametersResponse carries only public values: endpoints, the
+// agent CA certificate (never its key), the chart and image references, and
+// the token limits. ready=false means an install command cannot be built yet;
+// unavailable_reason then says why, and the remaining fields are best effort.
+message GetAgentInstallParametersResponse {
+  bool ready = 1;
+  string unavailable_reason = 2;
+  // host:port the agent control channel dials; server name = its TLS SNI.
+  string control_address = 3;
+  string control_server_name = 4;
+  // host:port of the agent tunnel listener; server name = its TLS SNI.
+  string tunnel_address = 5;
+  string tunnel_server_name = 6;
+  // PEM CERTIFICATE blocks of the CA the agent trusts for both channels.
+  string ca_bundle_pem = 7;
+  // The spoke namespace the route domain was built for
+  // (<namespace>.svc.<cluster-domain>); route hosts stay identifiers only.
+  string namespace = 8;
+  // Deprecated: the agent no longer creates a route Service, so its chart
+  // takes no cluster domain. Still filled for older clients.
+  string cluster_domain = 9;
+  string chart_ref = 10;
+  string image_repository = 11;
+  string image_tag = 12;
+  string image_digest = 13;
+  int64 token_default_ttl_seconds = 14;
+  int64 token_max_ttl_seconds = 15;
+  uint32 token_default_installations = 16;
+  uint32 token_max_installations = 17;
+  // Names of the pull Secrets the agent's pod uses on its cluster
+  // (agents.install.imagePullSecrets); the Secrets live there, not here.
+  repeated string image_pull_secrets = 18;
+  // Tokens made outside the hub are accepted, as labeled Secrets in
+  // registry_namespace (agents.gateway.enrollment.requests).
+  bool enrollment_requests_enabled = 19;
+  string registry_namespace = 20;
+}
+
+enum AccessCredentialState {
+  ACCESS_CREDENTIAL_STATE_UNSPECIFIED = 0;
+  ACCESS_CREDENTIAL_STATE_CURRENT = 1;
+  ACCESS_CREDENTIAL_STATE_TOMBSTONE = 2;
+}
+
+// AgentAccessCredential is private to authenticated Scout services. It is not
+// projected into registration, catalog, frontend, diagnostics, or logs.
+message AgentAccessCredential {
+  uint32 schema_version = 1;
+  string cluster_id = 2;
+  string resource_version = 3;
+  AccessCredentialState state = 4;
+  uint64 access_revision = 5;
+  uint64 identity_revision = 6;
+  uint64 lifecycle_generation = 7;
+  string route_host = 8;
+  string api_host = 9;
+  uint32 api_port = 10;
+  string tls_server_name = 11;
+  bytes ca_bundle_pem = 12;
+  string bearer_token = 13;
+  google.protobuf.Timestamp expires_at = 14;
+  string audience = 15;
+}
+
+message GetAccessCredentialRequest {
+  string cluster_id = 1;
+}
+
+message GetAccessCredentialResponse {
+  AgentAccessCredential credential = 1;
+}
+
+message WatchAccessCredentialRequest {
+  string cluster_id = 1;
+  // Empty starts with an exact-name Secret snapshot. A non-empty pair resumes
+  // strictly after the opaque Kubernetes resourceVersion for the same durable
+  // registration incarnation.
+  string after_resource_version = 2;
+  string after_registration_uid = 3;
+}
+
+enum AccessCredentialChangeType {
+  ACCESS_CREDENTIAL_CHANGE_TYPE_UNSPECIFIED = 0;
+  ACCESS_CREDENTIAL_CHANGE_TYPE_UPSERTED = 1;
+  ACCESS_CREDENTIAL_CHANGE_TYPE_TOMBSTONE = 2;
+  ACCESS_CREDENTIAL_CHANGE_TYPE_DELETED = 3;
+}
+
+message WatchAccessCredentialResponse {
+  // Opaque Secret resourceVersion. On an absent resync tombstone this is the
+  // authoritative exact-name relist checkpoint.
+  string resource_version = 1;
+  AccessCredentialChangeType type = 2;
+  AgentAccessCredential credential = 3;
+  // Set on terminal deletion because the source registration no longer exists.
+  string cluster_id = 4;
+  // Zero is reserved for the non-persisted absent-resync cache-clear sentinel.
+  // Persisted current credentials and tombstones always start at one.
+  uint64 access_revision = 5;
+  uint64 identity_revision = 6;
+  uint64 lifecycle_generation = 7;
+  bool resync = 8;
+  // Opaque Kubernetes UID of the source registration. It is part of the
+  // resumable cursor and never belongs to the public cluster projection.
+  string registration_uid = 9;
+}
+
+message ListLiveTunnelsRequest {}
+
+// ListLiveTunnelsResponse is a replica-local snapshot: the clusters whose agent
+// has at least one admitted tunnel connection to this replica. A half-open
+// connection stays listed until the keepalive drops it.
+message ListLiveTunnelsResponse {
+  // This replica's ID (its Pod name), as announced to agents.
+  string server_id = 1;
+  // Sorted, without duplicates.
+  repeated string cluster_ids = 2;
+  // The number of ready replicas this replica announces to agents: how many
+  // replicas an agent holds a connection to.
+  uint32 ready_replicas = 3;
+  // Every agent instance with a live tunnel to this replica, sorted by
+  // cluster and instance ID.
+  repeated LiveTunnel tunnels = 4;
+  // Clusters with stalled streams or connections unfit for new dials on this
+  // replica, sorted by cluster ID; clusters with neither are left out.
+  repeated LiveTunnelClusterCounters cluster_counters = 5;
+}
+
+// LiveTunnel is one agent instance's tunnel to the answering replica.
+message LiveTunnel {
+  string cluster_id = 1;
+  string instance_id = 2;
+  // Used by an earlier version.
+  reserved 3;
+  reserved "duplicate_refusals";
+}
+
+// LiveTunnelClusterCounters are one cluster's tunnel trouble on the answering
+// replica, for the catalog's log only.
+message LiveTunnelClusterCounters {
+  string cluster_id = 1;
+  // Streams whose reader took nothing while their window stayed full.
+  uint32 stalled_streams = 2;
+  // Age of the oldest such stall, in seconds.
+  uint64 oldest_stall_seconds = 3;
+  // Agent connections that did not acknowledge a dial in time: no new dials
+  // go to them until they do.
+  uint32 unfit_connections = 4;
+}

@@ -1,0 +1,8 @@
+# The context of Dockerfile.scout: what it copies, without the tests.
+*
+!LICENSE
+!NOTICE
+!scout
+!build/docker/go-licenses.sh
+**/*_test.go
+**/testdata

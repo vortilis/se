@@ -1,0 +1,11 @@
+{{- if and (eq (include "vorp.agentsEnabled" .) "true") .Values.agents.registry.createNamespace }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Values.agents.registry.namespace }}
+  labels:
+    app: scout-tunnel-gateway
+    {{- include "vorp.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+{{- end }}

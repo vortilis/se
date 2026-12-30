@@ -1,0 +1,53 @@
+{{- if eq (include "vorp.agentsEnabled" .) "true" }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: scout-tunnel-gateway
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-tunnel-gateway
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: scout-tunnel-gateway
+  ports:
+  - name: registry-mtls
+    port: {{ .Values.agents.gateway.port }}
+    targetPort: registry-mtls
+  - name: agent-bootstrap
+    port: {{ .Values.agents.gateway.bootstrapPort }}
+    targetPort: agent-bootstrap
+  - name: tunnel-scout
+    port: {{ include "vorp.agentTunnel" (list . "scoutPort") }}
+    targetPort: tunnel-scout
+  - name: tunnel-agent
+    port: {{ include "vorp.agentTunnel" (list . "agentPort") }}
+    targetPort: tunnel-agent
+---
+# The ready replicas one by one: Scout keeps a connection to each and a dial
+# tries them in turn until one has a tunnel to the agent, the catalog leader
+# asks each which agents it holds, and each replica counts the others here to
+# tell agents how many to connect to. Only the two ports Scout uses; the TLS
+# server name stays the Service name above, so the certificates need no Pod
+# names.
+apiVersion: v1
+kind: Service
+metadata:
+  name: scout-tunnel-gateway-replicas
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-tunnel-gateway
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: false
+  selector:
+    app: scout-tunnel-gateway
+  ports:
+  - name: registry-mtls
+    port: {{ .Values.agents.gateway.port }}
+    targetPort: registry-mtls
+  - name: tunnel-scout
+    port: {{ include "vorp.agentTunnel" (list . "scoutPort") }}
+    targetPort: tunnel-scout
+{{- end }}

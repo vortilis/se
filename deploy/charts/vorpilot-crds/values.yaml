@@ -1,0 +1,4 @@
+# vorpilot-crds has no settings: it installs every hub CRD, and each is kept on
+# uninstall (helm.sh/resource-policy: keep), so removing the release never
+# deletes the agents' registrations, kubectl tokens or user groups.
+{}

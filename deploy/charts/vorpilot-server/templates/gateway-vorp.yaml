@@ -1,0 +1,28 @@
+# Gateway of the web UI and API (gateway.hostname), with its own LoadBalancer
+# address. Standard Gateway API: any controller of gateway.className serves
+# it; the listener port follows gateway.listenerPort for controllers that bind
+# listeners to their own entry points by port.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: vorp-gateway
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  gatewayClassName: {{ .Values.gateway.className }}
+  {{- /* With Envoy Gateway, parametersRef pins the proxy Deployment name (see envoyproxy-vorp.yaml). */}}
+  {{- include "vorp.gatewayInfrastructure" (dict "root" . "values" .Values.gateway "envoyProxy" "vorp-gateway") | trim | nindent 2 }}
+  listeners:
+  - name: vorp-https
+    hostname: {{ .Values.gateway.hostname | quote }}
+    port: {{ int (dig "listenerPort" 443 .Values.gateway) }}
+    protocol: HTTPS
+    tls:
+      mode: Terminate
+      certificateRefs:
+      - kind: Secret
+        name: {{ .Values.certificate.secretName }}
+    allowedRoutes:
+      namespaces:
+        from: Same

@@ -1,0 +1,16 @@
+# Kubernetes RBAC on a cluster that VorPilot Server reaches directly: the
+# ServiceAccount Server's kubeconfig authenticates as, its ClusterRole (read +
+# impersonate) and bindings of the impersonated OIDC groups to roles (admin
+# groups → cluster-admin, viewer groups → view, and lists of your own; no group
+# is bound by default). Install with a cluster-admin context, not with Server's
+# kubeconfig.
+apiVersion: v2
+name: vorpilot-rbac-bootstrap
+description: RBAC for a cluster VorPilot Server reaches directly — impersonator ServiceAccount, its ClusterRole and OIDC group bindings
+type: application
+home: https://vortilis.com
+# Both are set to the release version when the chart is packaged.
+version: 0.0.0-dev
+appVersion: "0.0.0-dev"
+# Connected clusters reach further back than the hub (>=1.33).
+kubeVersion: ">=1.27.0-0"

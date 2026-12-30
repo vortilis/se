@@ -1,0 +1,22 @@
+{{- /* Scout runs several replicas behind one leader (5 by default):
+a voluntary disruption such as a node drain takes them down one at a time, so
+the per-cluster ring hash always has replicas to move to and leadership hands
+over instead of the whole API disappearing at once. maxUnavailable (not
+minAvailable) never blocks a drain outright, whatever the replica count or HPA
+minimum. AlwaysAllow lets a drain evict replicas that are not Ready, which
+serve nothing; the field needs Kubernetes 1.27+, below the chart's
+kubeVersion. */ -}}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: scout
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      app: scout

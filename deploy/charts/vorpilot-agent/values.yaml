@@ -1,0 +1,205 @@
+# The agent runs the hub's Scout image. Keep the chart, the image and the hub on
+# one version: the "Connect a cluster" command of the hub sets all three.
+image:
+  repository: ghcr.io/vortilis/vorpilot-scout
+  # Empty: the chart's appVersion.
+  tag: ""
+  # Optional: also pin the image by digest (rendered as repository:tag@digest).
+  digest: ""
+  pullPolicy: IfNotPresent
+
+# Each replica is a separate agent instance with its own control connection
+# and a tunnel connection to every hub gateway replica, and counts against the
+# hub gateway limits, which are sized for
+# agents.gateway.agentReplicas instances per cluster. Replicas elect one
+# credential writer through agent.writerLease. More than one replica adds a
+# PodDisruptionBudget. A soft spread across nodes is rendered for any count
+# unless affinity below is set, which replaces it.
+replicas: 1
+
+# Secrets the agent's pod pulls its image with (a private registry or mirror),
+# in the agent's namespace: each a Secret name or {name: <Secret>}. The hub's
+# "Connect a cluster" command fills it from agents.install.imagePullSecrets.
+imagePullSecrets: []
+
+gateway:
+  # The hub's agent ingress: control (enrollment, renewal) and tunnel hosts,
+  # both required — no placeholder that would install and dial nowhere. Each
+  # host is also its TLS server name; ports default to 443.
+  host: ""
+  port: 443
+  tunnelHost: ""
+  tunnelPort: 443
+  keepaliveTime: 5m
+  # The agent CA bundle: set exactly one. caBundleBase64 (base64 of the PEM)
+  # is what the one-command install from VorPilot sets; caBundle takes the PEM.
+  # Either may hold an old+new bundle during a CA rotation — rotate through the
+  # key the release already uses; the chart refuses both at once so a
+  # transition bundle cannot be silently ignored. Update only through this
+  # owning release.
+  caBundleBase64: ""
+  caBundle: ""
+
+enrollment:
+  # Prefer existingSecretName outside sandbox environments. When it is empty,
+  # this chart creates a release-owned Secret from token.
+  existingSecretName: ""
+  token: "REPLACE_WITH_ENROLLMENT_TOKEN"
+
+# The agent connects to its own cluster's Kubernetes API through the in-cluster
+# service: no route Service and no routing settings. The former routing block
+# is accepted only as null (--set routing=null) so older releases can upgrade.
+
+agent:
+  displayName: ""
+  identitySecretName: vorp-remote-agent-identity
+  accessServiceAccountName: vorp-access
+  # Lifetime of the access token the hub uses on this cluster, and how long
+  # before its expiry the agent publishes the next one. Kubernetes
+  # TokenRequest enforces a 10m minimum; Scout rejects values below it.
+  tokenTtl: 1h
+  tokenRefreshBefore: 20m
+  rpcTimeout: 10s
+  retryInitialDelay: 1s
+  # Retries back off to this at most: once the hub is reachable again the
+  # agent reconnects and publishes within about this long.
+  retryMaxDelay: 10s
+  kubernetesTlsServerName: kubernetes.default.svc
+  maxMessageBytes: 262144
+  # Only the holder of this chart-owned Lease enrolls, renews, recovers, and
+  # publishes access credentials; every replica serves its own tunnel. Empty
+  # name uses <release>-vorp-agent-writer. Timings follow client-go leader
+  # election (retryPeriod x 1.2 < renewDeadline < duration) and Scout's cap
+  # (duration <= 5m, whole seconds). A writer whose duties keep failing for
+  # stepDownAfter releases the Lease so another replica, or the new pod of a
+  # corrective rollout, takes over.
+  writerLease:
+    name: ""
+    duration: 15s
+    renewDeadline: 10s
+    retryPeriod: 2s
+    stepDownAfter: 2m
+  # Replicas adopt a renewed certificate at a random point within this window,
+  # so they do not all reconnect at once; no connection breaks either way.
+  # 0s adopts at once.
+  renewalSwitchSpread: 5m
+  # The tunnel: one connection to every hub gateway replica.
+  tunnel:
+    enabled: true
+    # /healthz (the process runs) and /readyz (connected to all ready hub
+    # gateway replicas but one) for the kubelet.
+    healthPort: 8093
+    # Ping interval on every tunnel connection: a dead path is noticed within
+    # this plus 20s. 20s to 1h.
+    keepaliveTime: 30s
+    # On shutdown the agent stops taking new connections and gives the open
+    # ones this long; the Pod's termination grace is 15s more. 1s to 10m.
+    shutdownTimeout: 30s
+    # Tunneled connections this agent replica carries at once.
+    maxStreams: 1024
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+
+# The agent's log level (DEBUG, INFO, WARN, ERROR) and format: json (one object
+# per line, for log collectors), text, or colored (the console layout with ANSI
+# color codes — the format before json).
+logLevel: INFO
+logFormat: json
+
+# The agent's Prometheus metrics on a port of their own, /metrics only: Go
+# runtime and process metrics and the agent's calls to this cluster's
+# Kubernetes API (scout_kube_api_*), every series labeled role="agent". Off by
+# default.
+metrics:
+  enabled: false
+  port: 9091
+  # Add prometheus.io/scrape, /port and /path annotations to the pod.
+  podAnnotations: false
+  # A PodMonitor (Prometheus Operator; needs the monitoring.coreos.com CRDs).
+  # labels: added to the PodMonitor, for a Prometheus that selects by label.
+  podMonitor:
+    enabled: false
+    interval: 30s
+    labels: {}
+  # A NetworkPolicy on the agent's pod: the metrics port only from allowFrom
+  # (e.g. a namespaceSelector of your monitoring namespace), the readiness port
+  # from anywhere (the kubelet's probe). Off: the chart adds no NetworkPolicy.
+  # The agent only dials out, so the policy restricts nothing else.
+  networkPolicy:
+    enabled: false
+    allowFrom: []
+
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# The agent's PriorityClass, on by default: the agent runs at it, so a full
+# cluster evicts other workloads before the tunnel to the hub. Cluster-scoped,
+# named after this release unless `name` is set; `value` stays below the system
+# classes (at most 1000000000) and cannot change on an existing class
+# (Kubernetes refuses): change `name` with it. priorityClassName names a class of yours
+# instead and wins over it; create false and no priorityClassName: the
+# cluster's default priority.
+priorityClassName: ""
+priorityClass:
+  create: true
+  name: ""
+  value: 1000000
+
+# Cluster Dashboard reads node and PVC usage from a Prometheus-compatible store
+# in this cluster (Prometheus, VictoriaMetrics, Thanos, Mimir) through the API
+# server's service proxy. The agent's access identity gets get services/proxy
+# in each namespace listed here that exists when the chart is installed or
+# upgraded; for a store installed later, upgrade the agent. Existence is
+# checked against the cluster, so a renderer without one (helm template, Argo
+# CD) creates no Role: grant get services/proxy there yourself. Empty list: no
+# store access, Cluster Dashboard reads kubelet.
+metricsStore:
+  namespaces:
+    - monitoring
+
+# Kubernetes RBAC for the impersonated OIDC groups on THIS cluster (subchart
+# vorpilot-rbac-bootstrap). The hub impersonates every user request as the
+# verified user and groups, each group with the hub's prefix
+# (`admins` → `vorpilot:admins`), so the cluster must bind those groups to
+# roles — without any binding each request is Forbidden and the UI shows no
+# data. No group is bound by default: list the groups you mean, or bind them
+# yourself, or keep the cluster's own RBAC through the hub's prefix. The
+# "Connect a cluster" command always states rbacBootstrap.enabled: false unless
+# the administrator chooses the bindings, then true with groupPrefix,
+# adminGroups and viewerGroups set to the hub's own settings. Binding names end
+# in a hash of this release (scout-impersonator-admin-<group>-<hash>), so the
+# agents of two hubs on one cluster, or this release and a standalone
+# vorpilot-rbac-bootstrap, bind side by side; binding a group twice only grants
+# it twice. Capability ClusterRoles keep the names you give them.
+rbacBootstrap:
+  enabled: true
+  # The agent impersonates with its own ServiceAccount: no second impersonator
+  # SA, ClusterRole or long-lived token on the cluster.
+  serviceAccount:
+    create: false
+  legacyToken: false
+  impersonatedGroups:
+    enabled: true
+    # Prefix in front of every group below; the hub's. Empty: none.
+    groupPrefix: "vorpilot:"
+    # Groups → ClusterRole cluster-admin. None by default.
+    adminGroups: []
+    # Groups → ClusterRole view. None by default.
+    viewerGroups: []
+    # Further bindings for this installation, same format as in
+    # vorpilot-rbac-bootstrap: group → ClusterRole (clusterBindings), group →
+    # ClusterRole within one namespace (namespaceBindings, createNamespace
+    # creates it first), additive ClusterRoles for single capabilities that
+    # `view` lacks, such as exec or port-forward (capabilities, bound across
+    # the whole cluster). Whoever may exec into a pod acts with its
+    # ServiceAccount, so exec across the cluster reaches the node debug pod
+    # VorPilot deploys with cluster-admin permissions; for exec in a few namespaces,
+    # bind `edit` there with namespaceBindings instead.
+    clusterBindings: []
+    namespaceBindings: []
+    capabilities: []

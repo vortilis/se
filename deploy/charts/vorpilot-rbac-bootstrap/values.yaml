@@ -1,0 +1,201 @@
+# vorpilot-rbac-bootstrap — provisions the impersonator ServiceAccount that
+# VorPilot Server's kubeconfig authenticates as on each cluster it reaches
+# directly.
+#
+# Apply with a cluster-admin context (NOT Server's own kubeconfig):
+#   helm upgrade --install vorpilot-rbac-bootstrap \
+#     oci://ghcr.io/vortilis/charts/vorpilot-rbac-bootstrap --version <version> \
+#     --kube-context=<admin-ctx> --namespace=kube-system
+#
+# Two independent parts: the ServiceAccount the hub authenticates as on a
+# cluster it reaches directly (impersonation plus cluster-wide reads), and the
+# bindings of the hub's groups to roles on this cluster (impersonatedGroups
+# below), none by default. The defaults grant the hub what it needs and give
+# no person any rights. For Server CE set ce=true (below).
+
+# Read only when this chart is a subchart: the parent's condition (vorpilot-agent
+# `rbacBootstrap.enabled`) falls back to it when the parent values lack the
+# key — e.g. an agent release upgraded with --reuse-values from a version
+# without the subchart — so the subchart stays off unless enabled explicitly.
+# A standalone install ignores it.
+enabled: false
+
+# Server CE does not impersonate: every signed-in user works
+# with this ServiceAccount's rights. true leaves out the impersonate right
+# (with it the token in the hub's kubeconfig could act as any user or group,
+# system:masters included) and every impersonatedGroups binding, and names the
+# ServiceAccount vorpilot-ce unless serviceAccount.name says otherwise. What CE
+# users may do is then exactly rbac.read plus rbac.extraRules — read-only by
+# default, without Secrets: of the core group ("") rbac.read then names the
+# resources one by one and leaves out Secrets, exec, port-forward and the node,
+# pod and service proxies ("*" as a group is refused). Views that need them
+# stay empty: Helm releases (Secrets), kubelet statistics (nodes/proxy) and the
+# metrics store of Cluster Dashboard (services/proxy). Add what all your users
+# may share to rbac.extraRules, narrowed with resourceNames where possible; a
+# terminal needs get and create of pods/exec (see capabilities below).
+# Needs serviceAccount.create.
+ce: false
+
+serviceAccount:
+  # false skips the impersonator SA, its ClusterRole/Binding and the token
+  # Secret, leaving only the impersonatedGroups bindings below. An agent
+  # cluster sets false: the agent impersonates with its own ServiceAccount.
+  # An absent key (a release upgraded with --reuse-values) counts as true.
+  create: true
+  # SA name and namespace. The kubeconfig context for Server refers to them.
+  # The ClusterRole, its binding and the token Secret (<name>-token) take the
+  # name too. Empty: scout-impersonator, or vorpilot-ce with ce=true.
+  name: ""
+  namespace: kube-system
+
+# Long-lived ServiceAccount-token Secret. Kubernetes 1.24+ no longer
+# auto-creates this; opting in keeps the bearer token stable for the kubeconfig
+# Server uses. Set to false to issue short-lived tokens with
+# `kubectl create token` instead and renew them yourself.
+legacyToken: true
+
+rbac:
+  # Impersonation surface — the core privilege: users and groups (core
+  # apiGroup). Server never impersonates a ServiceAccount (it refuses
+  # system: user names), so `serviceaccounts` is left out: the cluster itself
+  # then refuses such a request too. Besides the signed-in users, Server
+  # impersonates two reserved users with a user's groups: `vorpilot:namespace-scope`
+  # to check what those groups may read in which namespace, and
+  # `vorpilot:groupset` to read lists shared by everyone with the same groups
+  # that the cluster's RoleBindings and ClusterRoleBindings name. If you narrow
+  # this rule with resourceNames, allow both users too.
+  impersonate:
+    apiGroups: [""]
+    resources: [users, groups]
+
+  # Cluster-wide reads on common API groups, meant for Server's own background
+  # work under this identity (metrics over pods and nodes, endpoints, resource
+  # quotas, API discovery). User requests are impersonated and authorized by
+  # the group bindings below, but data gathered this way (metrics and the like)
+  # is shown to users whatever their bindings. `resources: ["*"]` is fixed, so
+  # the default includes Secrets (not with ce=true, see there). To narrow it,
+  # set `apiGroups: []` (the rule is then left out) and list exactly the
+  # resources to read in extraRules; views fed by a read left out stay empty.
+  # Keep list and watch of RoleBindings (rbac.authorization.k8s.io): Server
+  # finds the namespaces of a user whose groups have rights in only some
+  # namespaces from the RoleBindings that name those groups; without it such a
+  # user sees none.
+  # The core group ("") also gives Cluster Dashboard its metrics store: list of
+  # Services and get of services/proxy in the store's namespace (the latter not
+  # with ce=true).
+  read:
+    apiGroups:
+      - ""
+      - apps
+      - batch
+      - networking.k8s.io
+      - rbac.authorization.k8s.io
+      - policy
+      - autoscaling
+      - storage.k8s.io
+    verbs: [get, list, watch]
+
+  # Targeted rules. Each entry becomes its own rule block in the rendered
+  # ClusterRole, after the impersonate + cluster-wide-read blocks. Defaults:
+  # CRD discovery, metrics, EndpointSlices, and the Prometheus /
+  # VictoriaMetrics operator resources Cluster Dashboard finds its metrics store
+  # by.
+  extraRules:
+    - apiGroups: [apiextensions.k8s.io]
+      resources: [customresourcedefinitions]
+      verbs: [get, list, watch]
+    - apiGroups: [metrics.k8s.io]
+      resources: [nodes, pods]
+      verbs: [get, list]
+    - apiGroups: [discovery.k8s.io]
+      resources: [endpointslices]
+      verbs: [get, list, watch]
+    - apiGroups: [monitoring.coreos.com]
+      resources: [prometheuses]
+      verbs: [list]
+    - apiGroups: [operator.victoriametrics.com]
+      resources: [vmsingles, vmclusters]
+      verbs: [list]
+
+# ── Impersonated-group bindings (Kubernetes RBAC on the target cluster) ──
+# Server impersonates every user request as the verified user and the user's
+# OIDC groups, each with groupPrefix in front (`admins` → `vorpilot:admins`),
+# so bindings made for VorPilot users never match this cluster's own groups.
+# Subjects are always `kind: Group`: Kubernetes authorizes the request against
+# the groups, not the per-user identity.
+#
+# Keep groupPrefix and adminGroups equal to the Server settings
+# (scout.config.impersonateGroupPrefix, scout.config.adminGroups), and
+# viewerGroups to scout.config.viewerGroups: a cluster reached directly does
+# not learn them from Server. Keep the bindings of one hub in one release per
+# cluster, this chart or the agent chart's rbacBootstrap: names of two releases
+# do not collide, but a group taken out of one keeps what the other grants.
+impersonatedGroups:
+  enabled: true
+
+  # Prefix in front of every group below. Empty: groups as they are (only for
+  # a Server whose prefix is empty too). Must not start with `system:`.
+  groupPrefix: "vorpilot:"
+
+  # No bindings by default: group names and permission schemes differ from one
+  # organization to the next, and a guessed group (admins, viewers) would grant
+  # cluster-wide rights to whoever holds that name in the identity provider.
+  # List only the groups you mean, or bind them yourself (RoleBindings to
+  # `<groupPrefix><group>`), or keep the cluster's own RBAC (see groupPrefix).
+  #
+  # Groups → ClusterRole cluster-admin. Example: [platform-admins]
+  adminGroups: []
+
+  # Groups → ClusterRole view (no Secrets, no exec, no port-forward) plus read
+  # access to nodes. Example: [developers]
+  viewerGroups: []
+
+  # Further bindings for this installation, with the same prefix. Empty by
+  # default; a list set here replaces the default as a whole. A group may be
+  # listed more than once, with a different role each time.
+  #
+  # group → cluster-scoped role (builtin or custom). One ClusterRoleBinding each:
+  #   - group: auditors
+  #     clusterRole: view
+  clusterBindings: []
+
+  # group → role within a single namespace (a RoleBinding to a ClusterRole);
+  # createNamespace provisions the namespace first:
+  #   - group: team-a
+  #     namespace: team-a
+  #     role: admin
+  #     createNamespace: false
+  namespaceBindings: []
+
+  # Additive ClusterRoles for single capabilities, created with their rules
+  # and bound to the group across the whole cluster (a ClusterRoleBinding). To
+  # give one capability to several groups, repeat it with the same rules.
+  # The builtin `view` role grants neither exec nor port-forward:
+  #   - group: oncall
+  #     name: vorpilot-pod-exec
+  #     rules:
+  #       - apiGroups: [""]
+  #         resources: [pods]
+  #         verbs: [get, list, watch]
+  #       - apiGroups: [""]
+  #         resources: [pods/exec]
+  #         verbs: [get, create]
+  #       # Debug containers: neither edit nor admin includes this one.
+  #       - apiGroups: [""]
+  #         resources: [pods/ephemeralcontainers]
+  #         verbs: [patch]
+  #
+  # A terminal and port-forward need get and create on their subresource
+  # (pods/exec, pods/portforward): the API server authorizes the WebSocket
+  # upgrade they open first with get. With create alone it refuses that
+  # upgrade, and each falls back to SPDY after a refused round.
+  #
+  # Mind what exec grants: whoever may exec into a pod acts with its
+  # ServiceAccount. A group with pods/exec across the cluster can act as the
+  # ServiceAccount of every pod, including the node debug pod VorPilot deploys
+  # with cluster-admin rights and root on its node. To allow exec in a few
+  # namespaces only, bind the `edit` role there with namespaceBindings instead.
+  # pods/ephemeralcontainers lets a group run any image inside a pod, as root
+  # unless the namespace's Pod Security level forbids it, and read the files of
+  # its applications.
+  capabilities: []

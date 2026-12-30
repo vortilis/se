@@ -1,0 +1,191 @@
+{{- /*
+scout-kube-proxy: kubectl access through the hub. The Scout image in the
+kube-proxy process role proxies the Kubernetes API of agent clusters and of
+direct clusters with static credentials, as the user of a personal token,
+with the user's permissions (impersonation). Plain HTTP on its port, reachable
+only from the internal Envoy; no leader election, no gRPC server.
+
+It reads the hub's license, for the number of seats (the same Secret as
+scout-pf), the visibility policy, the token store and the hub's kubeconfig, and
+dials agent clusters through the tunnel gateway. Every request goes to the
+cluster as its user, with a license and without.
+*/ -}}
+{{- if eq (include "vorp.kubeAccessEnabled" .) "true" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: scout-kube-proxy
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-kube-proxy
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  replicas: {{ include "vorp.kubeAccess" (list . "replicas" 2) }}
+  # A new Pod stays not ready while the cluster's CRDs of tokens and grants are
+  # older than it: the rollout stops there, and no old Pod goes before a new
+  # one is ready (the default 25% would take one at 4 replicas or more).
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: scout-kube-proxy
+  template:
+    metadata:
+      labels:
+        app: scout-kube-proxy
+      annotations:
+        checksum/scout-config: {{ include (print $.Template.BasePath "/scout-configmap.yaml") . | sha256sum }}
+        # The CA is read at start: a new bundle restarts the role.
+        checksum/kube-access-ca: {{ include "vorp.kubeAccess" (list . "caBundle" "") | sha256sum }}
+        {{- include "vorp.metricsPodAnnotations" . | nindent 8 }}
+    spec:
+      serviceAccountName: scout-kube-proxy
+      {{- with include "vorp.podScheduling" (list (.Values.scout.kubeAccess | default dict) $) | trim }}
+      {{- . | nindent 6 }}
+      {{- end }}
+      terminationGracePeriodSeconds: 30
+      initContainers:
+      - name: kubeconfig-decompress
+        image: {{ .Values.scout.kubeconfig.decompressImage }}
+        command:
+        - sh
+        - -c
+        - |
+          set -e
+          gunzip -c /compressed/{{ .Values.scout.kubeconfig.secretKey }} > /shared/kubeconfig
+          chmod 600 /shared/kubeconfig
+        volumeMounts:
+        - name: kubeconfig-compressed
+          mountPath: /compressed
+          readOnly: true
+        - name: kubeconfig-shared
+          mountPath: /shared
+      containers:
+      - name: scout-kube-proxy
+        image: {{ include "vorp.image" (list .Values.scout.image $) }}
+        imagePullPolicy: {{ .Values.scout.image.pullPolicy }}
+        terminationMessagePolicy: FallbackToLogsOnError
+        ports:
+        - containerPort: {{ include "vorp.kubeAccess" (list . "port" 8080) }}
+          name: http
+        {{- /* SCOUT_METRICS_PORT comes from scout-config. */}}
+        {{- include "vorp.metricsContainerPort" . | nindent 8 }}
+        env:
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: SCOUT_PROCESS_ROLE
+          value: kube-proxy
+        # env entries override the shared ConfigMap. SCOUT_PF_* needs no
+        # override here: kube-proxy never reads it.
+        - name: SCOUT_KUBE_ACCESS_LISTEN_ADDRESS
+          value: {{ printf "0.0.0.0:%v" (include "vorp.kubeAccess" (list . "port" 8080)) | quote }}
+        - name: SCOUT_DEBUG_ENABLED
+          value: "false"
+        {{- if eq (include "vorp.agentsEnabled" .) "true" }}
+        {{- include "vorp.agentConsumerEnv" . | nindent 8 }}
+        {{- end }}
+        {{- with include "vorp.extraEnv" (.Values.scout.kubeAccess | default dict) | trim }}
+        {{- . | nindent 8 }}
+        {{- end }}
+        envFrom:
+        - configMapRef:
+            name: scout-config
+        volumeMounts:
+        - name: license
+          mountPath: /etc/scout/license
+          readOnly: true
+        - name: kubeconfig-shared
+          mountPath: /etc/scout/kubeconfig
+          subPath: kubeconfig
+          readOnly: true
+        {{- if eq (include "vorp.agentsEnabled" .) "true" }}
+        - name: registry-client
+          mountPath: /etc/scout/registry-client
+          readOnly: true
+        {{- end }}
+        {{- if include "vorp.kubeAccess" (list . "caBundle" "") }}
+        # The CA bundle put into the kubeconfigs this role serves.
+        - name: kube-access-ca
+          mountPath: /etc/scout/kube-access-ca
+          readOnly: true
+        {{- end }}
+        # The license has no part in it: kubectl works without one too, and a
+        # refusal comes with its reason, not as "no healthy upstream".
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: http
+          initialDelaySeconds: 5
+          periodSeconds: 5
+          failureThreshold: 3
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        resources:
+          {{- toYaml (dig "resources" (dict) (.Values.scout.kubeAccess | default (dict))) | nindent 10 }}
+      volumes:
+      - name: license
+        secret:
+          secretName: scout-license
+          optional: true
+      - name: kubeconfig-compressed
+        secret:
+          secretName: {{ .Values.scout.kubeconfig.secretName }}
+      - name: kubeconfig-shared
+        emptyDir:
+          medium: Memory
+          sizeLimit: {{ .Values.scout.kubeconfig.sharedSizeLimit }}
+      {{- if eq (include "vorp.agentsEnabled" .) "true" }}
+      {{- include "vorp.registryClientVolume" . | nindent 6 }}
+      {{- end }}
+      {{- if include "vorp.kubeAccess" (list . "caBundle" "") }}
+      - name: kube-access-ca
+        configMap:
+          name: kube-access-ca
+      {{- end }}
+{{ include "vorp.vpa" (dict "root" . "name" "scout-kube-proxy" "namespace" .Values.namespace "config" (dig "vpa" (dict) (.Values.scout.kubeAccess | default (dict)))) }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: scout-kube-proxy-svc
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-kube-proxy
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: scout-kube-proxy
+  ports:
+  - port: {{ include "vorp.kubeAccess" (list . "port" 8080) }}
+    targetPort: http
+    name: http
+    appProtocol: http
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: scout-kube-proxy
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-kube-proxy
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      app: scout-kube-proxy
+{{- end }}

@@ -1,0 +1,12 @@
+{{- /*
+UserGroups (identity.vortilis.com): one object per user, written by the
+admin's own reconciler; its groups are the user's groups in the whole hub.
+Writing these objects decides every user's permissions on every cluster, so
+grant the resource to the reconciler alone (values.yaml, scout.userGroups,
+names the verbs). The definition lives in the vorpilot-crds chart (_crds.tpl, linked
+here); only with scout.userGroups.enabled, unless another release owns it
+(vorp.hubCRD); kept on uninstall.
+*/ -}}
+{{- if eq (include "vorp.userGroupsCRD" .) "true" }}
+{{- include "vorp.hubCRD" (dict "root" . "name" "usergroups.identity.vortilis.com" "template" "vorpilot-crds.usergroups" "app" "scout") }}
+{{- end }}

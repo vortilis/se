@@ -1,0 +1,136 @@
+{{- /*
+agents-enrollment-requests.yaml — enrollment tokens made outside the hub
+(agents.gateway.enrollment.requests): who may ask, and what a request looks
+like. Automation creates a labeled Secret with a token of its own in the
+registry namespace; the tunnel gateway records the token and deletes the
+Secret.
+
+The registry namespace holds every agent's credentials, and RBAC cannot limit
+create by name or label. So the listed subjects get create on Secrets and
+nothing else (they read nothing here), and the admission policy lets them
+create enrollment requests only: without it they could write a token record of
+their own past the hub's limits, or a Secret of a ServiceAccount token type.
+The policy checks a request whoever creates it, against the hub's own limits,
+so a wrong one is refused with the reason at once; the gateway checks it again.
+*/ -}}
+{{- if eq (include "vorp.enrollmentRequestsEnabled" .) "true" }}
+{{- $registry := .Values.agents.registry.namespace }}
+{{- $name := include "vorp.clusterScopedName" (list . "vorpilot-enrollment-requests") }}
+{{- $subjects := dig "requests" "subjects" (list) .Values.agents.gateway.enrollment | default list }}
+{{- $maxTtl := .Values.agents.gateway.enrollment.tokenMaxTtl }}
+{{- $maxInstallations := int .Values.agents.gateway.enrollment.tokenMaxInstallations }}
+{{- $authors := list }}
+{{- range $subject := $subjects }}
+{{- if eq $subject.kind "ServiceAccount" }}
+{{- $authors = append $authors (printf "request.userInfo.username == %s" (toJson (printf "system:serviceaccount:%s:%s" $subject.namespace $subject.name))) }}
+{{- else if eq $subject.kind "User" }}
+{{- $authors = append $authors (printf "request.userInfo.username == %s" (toJson $subject.name)) }}
+{{- else }}
+{{- $authors = append $authors (printf "%s in request.userInfo.?groups.orValue([])" (toJson $subject.name)) }}
+{{- end }}
+{{- end }}
+{{- if $subjects }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $registry }}
+  labels:
+    app: scout-tunnel-gateway
+    {{- include "vorp.labels" . | nindent 4 }}
+rules:
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $registry }}
+  labels:
+    app: scout-tunnel-gateway
+    {{- include "vorp.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+{{- range $subject := $subjects }}
+- kind: {{ $subject.kind }}
+  name: {{ $subject.name | quote }}
+  {{- if eq $subject.kind "ServiceAccount" }}
+  namespace: {{ $subject.namespace }}
+  {{- else }}
+  apiGroup: rbac.authorization.k8s.io
+  {{- end }}
+{{- end }}
+---
+{{- end }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    app: scout-tunnel-gateway
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: ["v1"]
+      operations: ["CREATE"]
+      resources: ["secrets"]
+  matchConditions:
+  # The gateway writes its own records here; a listed group may include it.
+  - name: not-the-gateway
+    expression: {{ printf "request.userInfo.username != %s" (toJson (printf "system:serviceaccount:%s:scout-tunnel-gateway" .Values.namespace)) | quote }}
+  - name: enrollment-request-or-its-author
+    expression: {{ prepend $authors "object.metadata.?labels[?'agents.vortilis.com/enrollment-request'].orValue('') == 'true'" | join " || " | quote }}
+  variables:
+  {{- /* Secret data reaches the policy as base64 text, and its language cannot
+         decode it: the length and the first bytes are read from the text. */}}
+  - name: token
+    expression: "object.?data[?'token'].orValue('')"
+  - name: tokenBytes
+    expression: "size(variables.token) / 4 * 3 - (variables.token.endsWith('==') ? 2 : variables.token.endsWith('=') ? 1 : 0)"
+  - name: ttl
+    expression: "object.metadata.?annotations[?'agents.vortilis.com/ttl'].orValue('1m')"
+  - name: installations
+    expression: "object.metadata.?annotations[?'agents.vortilis.com/installations'].orValue('1')"
+  validations:
+  - expression: "object.metadata.?labels[?'agents.vortilis.com/enrollment-request'].orValue('') == 'true'"
+    message: 'only VorPilot enrollment requests may be created here: label the Secret agents.vortilis.com/enrollment-request: "true"'
+  - expression: "object.metadata.name.startsWith('enroll-')"
+    message: 'the name of an enrollment request must start with "enroll-" (generateName: enroll-)'
+  - expression: "object.?type.orValue('Opaque') == 'Opaque'"
+    message: "the type of an enrollment request must be Opaque"
+  - expression: "size(object.metadata.?finalizers.orValue([])) == 0 && !('agents.vortilis.com/enrollment-token' in object.metadata.?labels.orValue({}))"
+    message: "an enrollment request must have no finalizers and no label agents.vortilis.com/enrollment-token"
+  - expression: "size(object.?data.orValue({})) == 1 && variables.tokenBytes > 0"
+    message: 'an enrollment request must hold the key "token" and no other'
+  {{- /* 258: the hub ignores the line end a file or an echo adds. djEu is
+         "v1.", the start of the hub's own tokens. */}}
+  - expression: "variables.tokenBytes == 0 || (variables.tokenBytes >= 32 && variables.tokenBytes <= 258 && !variables.token.startsWith('djEu'))"
+    message: 'the token must be 32 to 256 characters and must not start with "v1."; make a random one: openssl rand -hex 32'
+  - expression: {{ printf "variables.ttl.matches('^[1-9][0-9]{0,5}[smh]$') && duration(variables.ttl) >= duration('1m') && duration(variables.ttl) <= duration('%s')" $maxTtl | quote }}
+    message: {{ printf "annotation agents.vortilis.com/ttl must be one number with s, m or h, from 1m to %s (agents.gateway.enrollment.tokenMaxTtl)" $maxTtl | quote }}
+  - expression: {{ printf "variables.installations.matches('^[1-9][0-9]{0,3}$') && int(variables.installations) <= %d" $maxInstallations | quote }}
+    message: {{ printf "annotation agents.vortilis.com/installations must be a number from 1 to %d (agents.gateway.enrollment.tokenMaxInstallations)" $maxInstallations | quote }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    app: scout-tunnel-gateway
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  policyName: {{ $name }}
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ $registry }}
+{{- end }}

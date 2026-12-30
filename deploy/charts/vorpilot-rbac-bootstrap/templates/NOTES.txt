@@ -1,0 +1,81 @@
+{{- $ce := include "vorp-rbac-bootstrap.ce" . }}
+✅ VorPilot RBAC bootstrap installed{{ if $ce }} for Server CE{{ end }}
+   release:   {{ .Release.Name }}
+   namespace: {{ include "vorp-rbac-bootstrap.saNamespace" . }}
+
+Provisioned:
+{{- if include "vorp-rbac-bootstrap.createServiceAccount" . }}
+  ServiceAccount       {{ include "vorp-rbac-bootstrap.saNamespace" . }}/{{ include "vorp-rbac-bootstrap.saName" . }}
+  ClusterRole          {{ include "vorp-rbac-bootstrap.saName" . }}
+  ClusterRoleBinding   {{ include "vorp-rbac-bootstrap.saName" . }}
+{{- if .Values.legacyToken }}
+  Secret (SA-token)    {{ include "vorp-rbac-bootstrap.saNamespace" . }}/{{ include "vorp-rbac-bootstrap.saName" . }}-token
+{{- end }}
+{{- else }}
+  (no impersonator ServiceAccount: serviceAccount.create=false)
+{{- end }}
+{{- $groups := .Values.impersonatedGroups | default dict }}
+{{- if $ce }}
+
+Server CE: no permission to impersonate and no group bindings. Every user
+signed in to VorPilot works with this ServiceAccount's permissions — rbac.read and
+rbac.extraRules, read-only and without Secrets by default, so Helm releases,
+kubelet statistics and the metrics store stay empty. Add to rbac.extraRules
+exactly what all your users may share (e.g. pods/exec for a terminal).
+{{- else if $groups.enabled }}
+{{- $p := include "vorp-rbac-bootstrap.groupPrefix" . }}
+
+Impersonated-group bindings (group prefix {{ if $p }}{{ $p | quote }}{{ else }}(none){{ end }}):
+{{- range dig "adminGroups" (list) $groups | default (list) | uniq }}
+  ClusterRoleBinding   group/{{ $p }}{{ . }} → ClusterRole/cluster-admin
+{{- end }}
+{{- range dig "viewerGroups" (list) $groups | default (list) | uniq }}
+  ClusterRoleBinding   group/{{ $p }}{{ . }} → ClusterRole/view
+{{- end }}
+{{- range dig "clusterBindings" (list) $groups | default (list) }}
+  ClusterRoleBinding   group/{{ $p }}{{ .group }} → ClusterRole/{{ .clusterRole }}
+{{- end }}
+{{- range dig "namespaceBindings" (list) $groups | default (list) }}
+  RoleBinding          group/{{ $p }}{{ .group }} → ClusterRole/{{ .role }} (ns {{ .namespace }})
+{{- end }}
+{{- range dig "capabilities" (list) $groups | default (list) }}
+  ClusterRole+Binding  group/{{ $p }}{{ .group }} → ClusterRole/{{ .name }}
+{{- end }}
+
+Only the groups listed above are bound (none by default). The prefix must match
+the Server setting scout.config.impersonateGroupPrefix: users whose groups are
+bound neither here nor by your own RBAC get Forbidden on this cluster. Keep the
+bindings of one hub in one release per cluster (this chart or the agent chart's
+rbacBootstrap): a group taken out of one keeps what the other grants.
+{{- else }}
+
+Impersonated-group bindings: none (impersonatedGroups.enabled=false). Bind the
+users' groups, each with Server's group prefix, to roles on this cluster;
+without bindings every user request is Forbidden.
+{{- end }}
+{{- if include "vorp-rbac-bootstrap.createServiceAccount" . }}
+
+Next step — a kubeconfig context for this ServiceAccount, which goes into the
+kubeconfig Secret of VorPilot Server:
+{{- if .Values.legacyToken }}
+  TOKEN=$(kubectl --context=<admin-ctx> -n {{ include "vorp-rbac-bootstrap.saNamespace" . }} \
+    get secret {{ include "vorp-rbac-bootstrap.saName" . }}-token \
+    -o jsonpath='{.data.token}' | base64 -d)
+{{- else }}
+  TOKEN=$(kubectl --context=<admin-ctx> -n {{ include "vorp-rbac-bootstrap.saNamespace" . }} \
+    create token {{ include "vorp-rbac-bootstrap.saName" . }} --duration=8760h)
+{{- end }}
+
+  kubectl config set-credentials imp-<alias> --token="$TOKEN"
+  kubectl config set-cluster     imp-<alias> --server=<api-server-url> --certificate-authority=<cluster CA file>
+  kubectl config set-context     imp@<alias> --cluster=imp-<alias> --user=imp-<alias>
+
+Verify its permissions (works on every supported version; `auth whoami` needs 1.28+):
+{{- if $ce }}
+  kubectl --context=imp@<alias> auth can-i impersonate groups   # no
+  kubectl --context=imp@<alias> auth can-i list pods -A          # yes
+{{- else }}
+  kubectl --context=imp@<alias> auth can-i impersonate groups   # yes
+{{- end }}
+  kubectl --context=imp@<alias> auth can-i delete pods -A        # no with the default reads
+{{- end }}

@@ -1,0 +1,141 @@
+{{- if eq (include "vorp.portForwardEnabled" .) "true" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: scout-pf
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-pf
+    {{- include "vorp.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "vorp.fingerprintRBACName" (list . "scout-pf") }}
+  labels:
+    app: scout-pf
+    {{- include "vorp.labels" . | nindent 4 }}
+rules:
+- apiGroups: [""]
+  resources: ["namespaces"]
+  resourceNames: ["kube-system"]
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "vorp.fingerprintRBACName" (list . "scout-pf") }}
+  labels:
+    app: scout-pf
+    {{- include "vorp.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "vorp.fingerprintRBACName" (list . "scout-pf") }}
+subjects:
+- kind: ServiceAccount
+  name: scout-pf
+  namespace: {{ .Values.namespace }}
+---
+# The PF runtime only watches the license. It cannot change it or read
+# unrelated Secrets (notably the private authority CA key).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: scout-pf-license-reader
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-pf
+    {{- include "vorp.labels" . | nindent 4 }}
+rules:
+- apiGroups: [""]
+  resources: ["secrets"]
+  resourceNames: ["scout-license"]
+  verbs: ["get", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: scout-pf-license-reader
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-pf
+    {{- include "vorp.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: scout-pf-license-reader
+subjects:
+- kind: ServiceAccount
+  name: scout-pf
+  namespace: {{ .Values.namespace }}
+---
+# scout-pf refuses port-forwards to clusters hidden from the caller, so it
+# watches the visibility policy (Get, then Watch with fieldSelector
+# metadata.name). Read-only: only main Scout writes the policy, and Helm never
+# owns the Secret. Every hub has the policy, with agents or without.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: scout-pf-cluster-visibility-reader
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-pf
+    {{- include "vorp.labels" . | nindent 4 }}
+rules:
+- apiGroups: [""]
+  resources: ["secrets"]
+  resourceNames: ["scout-cluster-visibility"]
+  verbs: ["get", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: scout-pf-cluster-visibility-reader
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-pf
+    {{- include "vorp.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: scout-pf-cluster-visibility-reader
+subjects:
+- kind: ServiceAccount
+  name: scout-pf
+  namespace: {{ .Values.namespace }}
+{{- if eq (include "vorp.userGroups" .) "true" }}
+---
+# scout-pf's guard takes users' groups from their UserGroups objects like the
+# main Scout's. Read-only: only the main Scout's leader writes their status.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: scout-pf-user-groups-reader
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-pf
+    {{- include "vorp.labels" . | nindent 4 }}
+rules:
+- apiGroups: ["identity.vortilis.com"]
+  resources: ["usergroups"]
+  verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: scout-pf-user-groups-reader
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-pf
+    {{- include "vorp.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: scout-pf-user-groups-reader
+subjects:
+- kind: ServiceAccount
+  name: scout-pf
+  namespace: {{ .Values.namespace }}
+{{- end }}
+{{- end }}

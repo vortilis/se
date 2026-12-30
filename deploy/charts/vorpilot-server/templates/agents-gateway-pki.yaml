@@ -1,0 +1,157 @@
+{{- if and (eq (include "vorp.agentsEnabled" .) "true") .Values.agents.gateway.tls.create }}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: scout-tunnel-gateway-selfsigned
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-tunnel-gateway
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: scout-tunnel-gateway-ca
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-tunnel-gateway
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  isCA: true
+  commonName: scout-tunnel-gateway-ca
+  secretName: {{ .Values.agents.gateway.tls.caSecretName }}
+  duration: 87600h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: scout-tunnel-gateway-selfsigned
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: scout-tunnel-gateway-ca
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-tunnel-gateway
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  ca:
+    secretName: {{ .Values.agents.gateway.tls.caSecretName }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: scout-tunnel-gateway
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-tunnel-gateway
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  secretName: {{ .Values.agents.gateway.tls.serverSecretName }}
+  duration: 2160h
+  renewBefore: 360h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  usages:
+  - server auth
+  dnsNames:
+  - scout-tunnel-gateway
+  - scout-tunnel-gateway.{{ .Values.namespace }}
+  - {{ include "vorp.tunnelGatewayServerName" . | quote }}
+  issuerRef:
+    name: scout-tunnel-gateway-ca
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: scout-registry-client
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  secretName: {{ .Values.agents.gateway.tls.clientSecretName }}
+  duration: 2160h
+  renewBefore: 360h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  usages:
+  - client auth
+  uris:
+  - {{ .Values.agents.gateway.tls.allowedClientUri | quote }}
+  issuerRef:
+    name: scout-tunnel-gateway-ca
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: scout-agent-ca
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-tunnel-gateway
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  isCA: true
+  commonName: {{ printf "scout-agent-ca%s" (ternary (printf "-%s" .Values.agents.gateway.tls.agentCaKeyRevision) "" (ne .Values.agents.gateway.tls.agentCaKeyRevision "")) | quote }}
+  secretName: {{ .Values.agents.gateway.tls.agentCaSecretName }}
+  duration: 87600h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: {{ ternary "Always" "Never" .Values.agents.gateway.tls.agentCaRotateKey }}
+  issuerRef:
+    name: scout-tunnel-gateway-selfsigned
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: scout-agent-ca
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-tunnel-gateway
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  ca:
+    secretName: {{ .Values.agents.gateway.tls.agentCaSecretName }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: scout-agent-gateway
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-tunnel-gateway
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  secretName: {{ .Values.agents.gateway.tls.agentServerSecretName }}
+  commonName: {{ printf "scout-agent-gateway%s" (ternary (printf "-%s" .Values.agents.gateway.tls.agentServerCertificateRevision) "" (ne .Values.agents.gateway.tls.agentServerCertificateRevision "")) | quote }}
+  duration: 2160h
+  renewBefore: 360h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  usages:
+  - server auth
+  dnsNames:
+  - scout-tunnel-gateway
+  - scout-tunnel-gateway.{{ .Values.namespace }}
+  - {{ include "vorp.agentGatewayServerName" . | quote }}
+  {{- if eq (include "vorp.agentIngressEnabled" .) "true" }}
+  - {{ .Values.agents.gateway.ingress.controlHostname | quote }}
+  - {{ .Values.agents.gateway.ingress.tunnelHostname | quote }}
+  {{- end }}
+  issuerRef:
+    name: scout-agent-ca
+    kind: Issuer
+{{- end }}

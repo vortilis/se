@@ -1,0 +1,13 @@
+{{- /*
+kubectl access through the hub: personal tokens and per-user grants. Only the
+hub's ServiceAccount writes them; the kube-proxy reads them and records each
+token's last use in its status. The definitions live in the vorpilot-crds
+chart (_crds.tpl, linked here); this release renders them unless another
+release owns them (vorp.hubCRD). Kept on uninstall like the agent
+registrations, so tokens survive a reinstall; delete the CRDs by hand to drop
+them.
+*/ -}}
+{{- if and (eq (include "vorp.kubeAccessEnabled" .) "true") (eq (include "vorp.kubeAccess" (list . "crd" "create" true)) "true") }}
+{{- include "vorp.hubCRD" (dict "root" . "name" "kubeaccesstokens.kubeaccess.vortilis.com" "template" "vorpilot-crds.kubeaccesstokens" "app" "scout-kube-proxy") }}
+{{- include "vorp.hubCRD" (dict "root" . "name" "kubeaccessgrants.kubeaccess.vortilis.com" "template" "vorpilot-crds.kubeaccessgrants" "app" "scout-kube-proxy") }}
+{{- end }}

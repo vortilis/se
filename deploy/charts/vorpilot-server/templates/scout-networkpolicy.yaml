@@ -1,0 +1,53 @@
+{{- /*
+  Ingress NetworkPolicy for the Scout pod.
+
+  Scout is the gRPC backend. Legitimate traffic always arrives via the internal
+  Envoy in the same namespace (which handles gRPC-Web translation, ext_authz
+  with oauth2-proxy, and leader/ring-hash routing). Scout checks the ID token of
+  every call itself, so a pod that reached scout-svc:50051 without one would be
+  refused; the policy is a second barrier in front of that check.
+
+  This policy restricts ingress on the Scout pod to only `app: envoy` in the
+  same namespace, blocking every other pod in the cluster from reaching :50051.
+
+  CNI caveat: declares intent; enforcement requires a NetworkPolicy-aware CNI
+  (Calico/Cilium/EKS netpol/etc.). On a CNI without it (plain Flannel) it's
+  decorative.
+*/ -}}
+{{- if .Values.networkPolicy.scoutIngress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: scout-ingress
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: scout
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: envoy
+    ports:
+    - protocol: TCP
+      port: {{ .Values.scout.port }}
+    # Envoy's health check that finds the leader (/readyz/leader).
+    - protocol: TCP
+      port: {{ include "vorp.scoutHealthPort" . }}
+  {{- if eq (include "vorp.portForwardEnabled" .) "true" }}
+  - from:
+    - podSelector:
+        matchLabels:
+          app: scout-pf
+    ports:
+    - protocol: TCP
+      port: {{ .Values.scout.portForward.authority.port }}
+  {{- end }}
+  {{- include "vorp.metricsIngressRule" . | nindent 2 }}
+{{- end }}

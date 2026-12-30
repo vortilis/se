@@ -1,0 +1,15 @@
+{{- /* The CA bundle of a privately signed hub certificate, handed out in the
+       kubeconfigs users download (scout.kubeAccess.caBundle). */ -}}
+{{- if and (eq (include "vorp.kubeAccessEnabled" .) "true") (include "vorp.kubeAccess" (list . "caBundle" "")) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kube-access-ca
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout
+    {{- include "vorp.labels" . | nindent 4 }}
+data:
+  ca.crt: |-
+    {{- include "vorp.kubeAccess" (list . "caBundle" "") | nindent 4 }}
+{{- end }}

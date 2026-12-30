@@ -1,0 +1,40 @@
+The VorPilot cluster agent runs {{ include "vorp-agent.replicas" . }} replica(s). The holder of
+Lease {{ include "vorp-agent.writerLeaseName" . }} enrolls, renews and publishes; every replica
+keeps its own tunnel connection to every hub gateway replica.
+
+Its identity, a private key and a certificate, is in the Secret
+{{ .Values.agent.identitySecretName }}: let nobody else read Secrets in this namespace.
+The agent renews the certificate and the hub's access token by itself.
+
+No second step is needed: the cluster shows up in VorPilot > Admins area >
+Cluster agents and becomes Active and Healthy on its own.
+{{- $rbac := .Values.rbacBootstrap | default dict }}
+{{- if $rbac.enabled }}
+{{- $groups := $rbac.impersonatedGroups | default dict }}
+{{- $p := dig "groupPrefix" "vorpilot:" $groups }}
+
+Impersonated-group bindings on this cluster (rbacBootstrap, group prefix {{ if $p }}{{ $p | quote }}{{ else }}(none){{ end }}):
+{{- range dig "adminGroups" (list) $groups | default (list) | uniq }}
+  group/{{ $p }}{{ . }} → ClusterRole/cluster-admin
+{{- end }}
+{{- range dig "viewerGroups" (list) $groups | default (list) | uniq }}
+  group/{{ $p }}{{ . }} → ClusterRole/view
+{{- end }}
+{{- range dig "clusterBindings" (list) $groups | default (list) }}
+  group/{{ $p }}{{ .group }} → ClusterRole/{{ .clusterRole }}
+{{- end }}
+{{- range dig "namespaceBindings" (list) $groups | default (list) }}
+  group/{{ $p }}{{ .group }} → ClusterRole/{{ .role }} in namespace {{ .namespace }}
+{{- end }}
+{{- range dig "capabilities" (list) $groups | default (list) }}
+  group/{{ $p }}{{ .group }} → ClusterRole/{{ .name }}
+{{- end }}
+
+Other groups reach this cluster only through bindings you add yourself, to
+group/{{ $p }}<group>.
+{{- else }}
+
+Users reach this cluster under their own Kubernetes RBAC (impersonation): bind
+their OIDC groups, each with the hub's group prefix, to roles here. Without
+bindings every request is Forbidden.
+{{- end }}

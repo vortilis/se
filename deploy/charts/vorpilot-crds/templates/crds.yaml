@@ -1,0 +1,10 @@
+{{- /*
+crds.yaml: every hub CRD, owned by this release. On a cluster whose CRDs a hub
+release installed, install with --take-ownership (Helm 3.17 or later): the
+hubs then stop rendering them.
+*/ -}}
+{{- $labels := dict "app.kubernetes.io/managed-by" .Release.Service "app.kubernetes.io/part-of" "vorpilot" -}}
+{{- range $crd := list "remoteclusterregistrations" "kubeaccesstokens" "kubeaccessgrants" "usergroups" }}
+---
+{{ include (printf "vorpilot-crds.%s" $crd) (dict "labels" $labels) }}
+{{- end }}

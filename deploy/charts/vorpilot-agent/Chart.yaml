@@ -1,0 +1,22 @@
+# VorPilot cluster agent: connects the cluster it runs on to a VorPilot Server
+# hub through an outbound tunnel, so the hub needs no inbound route to the
+# cluster's API server. One helm install with an enrollment token from the hub.
+apiVersion: v2
+name: vorpilot-agent
+description: VorPilot cluster agent — connects a Kubernetes cluster to a VorPilot Server hub
+type: application
+home: https://vortilis.com
+# Both are set to the release version when the chart is packaged.
+version: 0.0.0-dev
+appVersion: "0.0.0-dev"
+# Connected clusters reach further back than the hub (>=1.33).
+kubeVersion: ">=1.27.0-0"
+# Binds the impersonated OIDC groups to Kubernetes roles on this cluster
+# (rbacBootstrap.enabled, on by default). The packaged subchart lives in
+# charts/ — run `helm dependency update` after changing its source.
+dependencies:
+  - name: vorpilot-rbac-bootstrap
+    version: ">=0.0.0-0"
+    repository: file://../vorpilot-rbac-bootstrap
+    alias: rbacBootstrap
+    condition: rbacBootstrap.enabled

@@ -1,0 +1,33 @@
+{{- /*
+  Ingress NetworkPolicy for the Frontend pod (nginx serving SPA dist).
+
+  Frontend is reached exclusively via the internal Envoy catch-all route
+  (`prefix: "/"` → frontend_cluster in envoy-configmap.yaml). Direct pod →
+  frontend-svc:80 lets attackers grab the SPA dist for fingerprinting / asset
+  manifests / runtime config keys without going through gateway TLS + cookie
+  policies. Restrict ingress to envoy in the same namespace.
+*/ -}}
+{{- if .Values.networkPolicy.frontendIngress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: frontend-ingress
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: frontend
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: frontend
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: envoy
+    ports:
+    - protocol: TCP
+      port: {{ .Values.frontend.port }}
+{{- end }}

@@ -1,0 +1,19 @@
+# At the root only what is named here belongs to the repository; the rest of the hidden
+# files and notes are local tools' own.
+/.*
+!/.gitignore
+!/.gitattributes
+!/.github/
+/*.md
+!/README.md
+!/SECURITY.md
+!/CONTRIBUTING.md
+
+.DS_Store
+node_modules/
+__pycache__/
+dist/
+
+# Secrets are never here.
+.secrets
+.secrets.*

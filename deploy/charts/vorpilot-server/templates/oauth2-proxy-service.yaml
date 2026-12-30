@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: oauth2-proxy-svc
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: oauth2-proxy
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: oauth2-proxy
+  ports:
+  - port: {{ .Values.oauth2Proxy.port }}
+    targetPort: {{ .Values.oauth2Proxy.port }}
+    name: http

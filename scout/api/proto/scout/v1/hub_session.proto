@@ -1,0 +1,97 @@
+syntax = "proto3";
+
+package scout.v1;
+
+option go_package = "vortilis.com/vorpilot/internal/enterprise/gen/go/scout/v1;sescoutv1";
+
+// ===================================================================
+// HubSessionService - the caller's session on a hub with an OIDC guard
+// ===================================================================
+// Who the signed-in user is, their groups, whether they administer the hub,
+// and the seats of the license in force. Every signed-in user calls it — the
+// web UI polls it — so it is apart from the admins-only HubAdminService. The
+// session registry it reads lives on the leader, so the leader serves it.
+// Registered only where the guard runs; Desktop and Server CE have no
+// sessions. The messages keep the names and field numbers they had in the
+// open core's MetaService.
+service HubSessionService {
+  // GetSession returns the current OIDC session for the authenticated user.
+  // Not for a blocked user, and refuses a user who gets no seat; an
+  // administrator then gets a management session.
+  rpc GetSession(GetSessionRequest) returns (GetSessionResponse);
+}
+
+// GetSessionRequest - empty for now, reserved for future extensibility.
+message GetSessionRequest {}
+
+// GetSessionResponse - current user session derived from OIDC claims.
+message GetSessionResponse {
+  // User identity: the email claim of the OIDC ID token Scout verified on
+  // this request.
+  string user = 1;
+
+  // Groups claim of the same verified ID token, or — while the user has a
+  // UserGroups object — the object's groups (groups_from_object). They change
+  // when the client presents a new token or the object changes; groups_hash
+  // below is the cheap way to notice.
+  repeated string groups = 2;
+
+  // True if the user belongs to an admin group of the deployment.
+  bool is_admin = 3;
+
+  // An opaque value that changes whenever the groups do; compare it for
+  // equality only.
+  string groups_hash = 4;
+
+  // True when groups (and so is_admin) come from the user's UserGroups object,
+  // written by an administrator's reconciler, instead of the ID token.
+  bool groups_from_object = 5;
+
+  // Seats taken now: people using the UI, a port-forward or kubectl.
+  int32 current_seats = 10;
+
+  // Seats allowed now, by the license or free without one. 0 = unlimited.
+  int32 max_seats = 11;
+
+  // Emails of the people holding a seat. Populated only when requester is_admin = true.
+  // Empty for non-admin users (privacy: non-admins should not see other users).
+  repeated string active_users = 12;
+
+  // An administrator without a seat: every seat is taken, or
+  // theirs was freed. The session holds none and is for the Admins area only —
+  // to free a seat or to change the license. A later call that finds a free
+  // seat takes it and answers false. Other users are refused instead
+  // (ResourceExhausted).
+  bool management = 13;
+
+  // Why management, when it is not for want of a free seat: another
+  // administrator freed this one's, and until then they get none.
+  // Absent otherwise.
+  SeatHold seat_hold = 14;
+
+  // Lines for the top of the page, in the order they are to be shown: a newer
+  // version of VorPilot, announcements (the daily update check). Only when
+  // is_admin is true.
+  repeated HubAnnouncement announcements = 15;
+}
+
+// HubAnnouncement - one line for administrators. The hub has checked it: plain
+// text, and links to Vortilis' own pages only.
+message HubAnnouncement {
+  // Tells the lines apart from one answer to the next.
+  string id = 1;
+  string text = 2;
+  // The link after the text; both empty without one.
+  string link_text = 3;
+  string link_url = 4;
+  // It goes before the UI's own warning about the license.
+  bool important = 5;
+}
+
+// SeatHold - a freed seat that its holder cannot take again yet.
+message SeatHold {
+  // When they can.
+  int64 until_unix = 1;
+  // The administrator who freed it; empty when the record does not say.
+  string freed_by = 2;
+}

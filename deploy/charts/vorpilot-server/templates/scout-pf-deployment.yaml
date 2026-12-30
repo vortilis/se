@@ -1,0 +1,191 @@
+{{- if eq (include "vorp.portForwardEnabled" .) "true" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: scout-pf
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: scout-pf
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: scout-pf
+  template:
+    metadata:
+      labels:
+        app: scout-pf
+      annotations:
+        checksum/scout-config: {{ include (print $.Template.BasePath "/scout-configmap.yaml") . | sha256sum }}
+        checksum/oidc-ca: {{ .Values.oidc.caBundle | sha256sum }}
+        checksum/pf-authority-config: {{ toJson .Values.scout.portForward.authority | sha256sum }}
+        {{- include "vorp.metricsPodAnnotations" . | nindent 8 }}
+        {{- /* No agents.gateway checksum: what scout-pf reads of it is in this
+               pod template (env, volumes) and rolls it by itself (see
+               scout-deployment.yaml). */}}
+    spec:
+      serviceAccountName: scout-pf
+      {{- with include "vorp.podScheduling" (list .Values.scout.portForward $) | trim }}
+      {{- . | nindent 6 }}
+      {{- end }}
+      terminationGracePeriodSeconds: 30
+      initContainers:
+      - name: kubeconfig-decompress
+        image: {{ .Values.scout.kubeconfig.decompressImage }}
+        command:
+        - sh
+        - -c
+        - |
+          set -e
+          gunzip -c /compressed/{{ .Values.scout.kubeconfig.secretKey }} > /shared/kubeconfig
+          chmod 600 /shared/kubeconfig
+        volumeMounts:
+        - name: kubeconfig-compressed
+          mountPath: /compressed
+          readOnly: true
+        - name: kubeconfig-shared
+          mountPath: /shared
+      containers:
+      - name: scout-pf
+        image: {{ include "vorp.image" (list .Values.scout.image $) }}
+        imagePullPolicy: {{ .Values.scout.image.pullPolicy }}
+        terminationMessagePolicy: FallbackToLogsOnError
+        ports:
+        - containerPort: {{ .Values.scout.port }}
+          name: grpc
+        - containerPort: {{ include "vorp.portForwardHealthPort" . }}
+          name: health
+        {{- if eq (toString .Values.scout.config.debugEnabled) "true" }}
+        - containerPort: {{ .Values.scout.portForward.debugPort }}
+          name: debug
+        {{- end }}
+        {{- include "vorp.metricsContainerPort" . | nindent 8 }}
+        env:
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: SCOUT_PROCESS_ROLE
+          value: port-forward
+        # env entries override the shared ConfigMap: the PF role consumes the
+        # private authority and must never attempt to serve it.
+        - name: SCOUT_PF_AUTHORITY_ENABLED
+          value: "false"
+        - name: SCOUT_PF_AUTHORITY_ADDRESS
+          value: scout-pf-authority-svc.{{ .Values.namespace }}.svc:{{ .Values.scout.portForward.authority.port }}
+        - name: SCOUT_PF_AUTHORITY_CA_FILE
+          value: /etc/scout/pf-authority/ca.crt
+        - name: SCOUT_PF_AUTHORITY_TLS_SERVER_NAME
+          value: {{ include "vorp.portForwardAuthorityServerName" . | quote }}
+        - name: SCOUT_PF_AUTHORITY_TOKEN_FILE
+          value: /var/run/secrets/scout-pf-authority/token
+        - name: SCOUT_PF_AUTHORITY_AUDIENCE
+          value: {{ .Values.scout.portForward.authority.audience | quote }}
+        {{- if eq (include "vorp.agentsEnabled" .) "true" }}
+        # Port-forward control RPCs terminate on this dedicated runtime, so it
+        # needs the same replica-local remote-cluster provider as Scout.
+        {{- include "vorp.agentConsumerEnv" . | nindent 8 }}
+        {{- end }}
+        # Readiness is served by the health server (/readyz/port-forward only);
+        # the debug server follows scout.config.debugEnabled from scout-config
+        # and, when on, listens on debugPort.
+        - name: SCOUT_HEALTH_PORT
+          value: {{ include "vorp.portForwardHealthPort" . | quote }}
+        - name: SCOUT_DEBUG_PORT
+          value: {{ .Values.scout.portForward.debugPort | quote }}
+        {{- if .Values.oidc.caBundle }}
+        - name: SSL_CERT_FILE
+          value: /etc/vorp-oidc/ca.crt
+        {{- end }}
+        {{- include "vorp.accessLogKeyEnv" . | nindent 8 }}
+        {{- with include "vorp.extraEnv" .Values.scout.portForward | trim }}
+        {{- . | nindent 8 }}
+        {{- end }}
+        envFrom:
+        - configMapRef:
+            name: scout-config
+        volumeMounts:
+        - name: license
+          mountPath: /etc/scout/license
+          readOnly: true
+        - name: kubeconfig-shared
+          mountPath: /etc/scout/kubeconfig
+          subPath: kubeconfig
+          readOnly: true
+        {{- include "vorp.accessLogKeyMount" . | nindent 8 }}
+        # A directory, not subPath: kubelet never updates a subPath mount, and
+        # scout-pf rereads the CA for every authority handshake.
+        - name: pf-authority-ca
+          mountPath: /etc/scout/pf-authority
+          readOnly: true
+        - name: pf-authority-token
+          mountPath: /var/run/secrets/scout-pf-authority
+          readOnly: true
+        {{- if eq (include "vorp.agentsEnabled" .) "true" }}
+        - name: registry-client
+          mountPath: /etc/scout/registry-client
+          readOnly: true
+        {{- end }}
+        {{- if .Values.oidc.caBundle }}
+        - name: oidc-ca
+          mountPath: /etc/vorp-oidc/ca.crt
+          subPath: ca.crt
+          readOnly: true
+        {{- end }}
+        readinessProbe:
+          httpGet:
+            path: /readyz/port-forward
+            port: health
+          initialDelaySeconds: 5
+          periodSeconds: 5
+          failureThreshold: 3
+        livenessProbe:
+          tcpSocket:
+            port: grpc
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        resources:
+          {{- toYaml .Values.scout.portForward.resources | nindent 10 }}
+      volumes:
+      - name: license
+        secret:
+          secretName: scout-license
+          optional: true
+      {{- include "vorp.accessLogKeyVolume" . | nindent 6 }}
+      - name: kubeconfig-compressed
+        secret:
+          secretName: {{ .Values.scout.kubeconfig.secretName }}
+      - name: kubeconfig-shared
+        emptyDir:
+          medium: Memory
+          sizeLimit: {{ .Values.scout.kubeconfig.sharedSizeLimit }}
+      - name: pf-authority-ca
+        secret:
+          secretName: {{ .Values.scout.portForward.authority.tls.caSecretName }}
+          items:
+          - key: {{ .Values.scout.portForward.authority.tls.caKey }}
+            path: ca.crt
+      - name: pf-authority-token
+        projected:
+          sources:
+          - serviceAccountToken:
+              audience: {{ .Values.scout.portForward.authority.audience | quote }}
+              expirationSeconds: {{ .Values.scout.portForward.authority.tokenExpirationSeconds }}
+              path: token
+      {{- if eq (include "vorp.agentsEnabled" .) "true" }}
+      {{- include "vorp.registryClientVolume" . | nindent 6 }}
+      {{- end }}
+      {{- if .Values.oidc.caBundle }}
+      - name: oidc-ca
+        configMap:
+          name: oidc-ca
+      {{- end }}
+{{ include "vorp.vpa" (dict "root" . "name" "scout-pf" "namespace" .Values.namespace "config" .Values.scout.portForward.vpa) }}
+{{- end }}

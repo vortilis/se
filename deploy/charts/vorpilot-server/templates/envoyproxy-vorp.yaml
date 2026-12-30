@@ -1,0 +1,42 @@
+{{- if eq (include "vorp.envoyGatewayEnabled" .) "true" }}
+# Per-Gateway Envoy Gateway parameters, attached via the Gateway's
+# spec.infrastructure.parametersRef (must live in the Gateway's namespace).
+# A stable proxy Deployment name (the controller's default
+# envoy-<ns>-<gateway>-<hash> cannot be referenced from a VPA targetRef), its
+# replicas (gateway.replicas, 2 by default, spread over nodes, with a disruption
+# budget), the proxy pods' placement (scheduling, gateway.scheduling) and its
+# Service (gateway.envoyService: loadBalancerIP where Gateway addresses —
+# Service externalIPs — are refused, e.g. GKE; externalTrafficPolicy).
+# Renaming makes the controller create the new Deployment and delete the old
+# one (DeleteAllExcept by gateway labels) — a brief gap on first rollout.
+# Envoy Gateway only (gateway.envoyGateway.enabled); other controllers name
+# their proxies themselves and get no proxy VPA from this chart.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: vorp-gateway
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "vorp.labels" . | nindent 4 }}
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      {{- $replicas := include "vorp.proxyReplicas" .Values.gateway | int }}
+      envoyDeployment:
+        name: {{ include "vorp.gatewayProxyName" . }}
+        replicas: {{ $replicas }}
+        {{- $defaults := include "vorp.proxyPlacementDefaults" (list . "vorp-gateway") | fromYaml }}
+        {{- with include "vorp.podScheduling" (list .Values.gateway $ $defaults (splitList " " (include "vorp.proxyPodFields" .))) | trim }}
+        pod:
+          {{- . | nindent 10 }}
+        {{- end }}
+      {{- with include "vorp.proxyDisruptionBudget" $replicas | trim }}
+      {{- . | nindent 6 }}
+      {{- end }}
+      {{- with include "vorp.envoyService" (list "gateway.envoyService" .Values.gateway.envoyService) | trim }}
+      {{- . | nindent 6 }}
+      {{- end }}
+{{- /* The proxy Deployment lives in the Envoy Gateway controller namespace, not ours. */}}
+{{ include "vorp.vpa" (dict "root" . "name" (include "vorp.gatewayProxyName" .) "namespace" .Values.gateway.controllerNamespace "config" .Values.gateway.vpa) }}
+{{- end }}

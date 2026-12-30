@@ -1,0 +1,546 @@
+# VorPilot Server on one machine, to try it: a hub installed by its Helm
+# charts the way the installation guide does it, and a second cluster that a
+# pipeline connects to it.
+#
+#   docker compose -f compose.yaml up -d             # start; returns in a few minutes
+#   docker compose -p vorpilot-trial logs -f install # its steps, in another terminal
+#   docker compose -p vorpilot-trial logs install    # how to sign in, what to try
+#   docker compose -p vorpilot-trial down -v         # remove everything
+#
+# FOR YOUR OWN MACHINE ONLY: the passwords and secrets below are public, the
+# certificate is signed by the trial's own authority, the cluster containers
+# are privileged. It listens on 127.0.0.1 only.
+#
+# PORT FORWARDING FROM THE UI DOES NOT WORK until your system trusts the
+# trial's certificate authority: vorpf, the helper on your computer, has no
+# "proceed anyway". The install log says how. kubectl port-forward through the
+# hub works without it.
+#
+# VORPILOT_PORT (9443) is the port of the UI, VORPILOT_VERSION the release: set
+# them for every command that names this file.
+name: vorpilot-trial
+
+x-k3s: &k3s
+  image: rancher/k3s:v1.35.9-k3s1
+  privileged: true
+  tmpfs: [/run, /var/run]
+  restart: unless-stopped
+  healthcheck:
+    test: [CMD, kubectl, get, --raw, /readyz]
+    interval: 5s
+    timeout: 5s
+    retries: 60
+
+x-tools: &tools
+  image: dtzar/helm-kubectl:4.3.3
+  environment: &tools-env
+    VORPILOT_VERSION: ${VORPILOT_VERSION:-0.21.0}
+    VORPILOT_CHARTS: ${VORPILOT_CHARTS:-oci://ghcr.io/vortilis/charts}
+
+services:
+  # The hub's cluster. Traefik, which k3s brings, is its Gateway controller.
+  hub:
+    <<: *k3s
+    hostname: hub
+    command: [server, --node-name=hub, --tls-san=hub]
+    environment: {K3S_KUBECONFIG_OUTPUT: /admin/hub.kubeconfig}
+    ports: ["127.0.0.1:${VORPILOT_PORT:-9443}:443"]
+    volumes: [hub-data:/var/lib/rancher/k3s, admin:/admin]
+    configs:
+      - {source: hub-cluster, target: /var/lib/rancher/k3s/server/manifests/trial-hub.yaml}
+
+  # The second cluster. The hub reaches it only through its agent, which
+  # connects out. The agents' host names have no DNS here, so each start looks the hub up
+  # afresh: Docker may give it another address. "hub." with the dot: with the
+  # host's DNS search domain the lookup would ask for hub.<domain> only. The
+  # names are in a file of their own, which CoreDNS rereads; its own reload may
+  # miss a change made while it starts.
+  prod:
+    <<: *k3s
+    hostname: prod
+    entrypoint: [sh, -c]
+    command:
+      - |
+        manifests=/var/lib/rancher/k3s/server/manifests
+        mkdir -p "$$manifests"
+        until ip=$$(nslookup -type=a hub. 2>/dev/null | awk '/^Address/ && !/:53$$/ {print $$2}') && [ -n "$$ip" ]; do
+          echo "Waiting for the address of the container hub"
+          sleep 2
+        done
+        cat > "$$manifests/trial-dns.yaml" <<EOF
+        apiVersion: v1
+        kind: ConfigMap
+        metadata: {name: coredns-custom, namespace: kube-system}
+        data:
+          trial.server: |
+            vorpilot.test:53 {
+              hosts /etc/coredns/custom/trial.hosts {
+                reload 5s
+              }
+            }
+          trial.hosts: |
+            $$ip agents.vorpilot.test tunnel.vorpilot.test
+        EOF
+        exec k3s server --node-name=prod --tls-san=prod --disable=traefik
+    environment: {K3S_KUBECONFIG_OUTPUT: /admin/prod.kubeconfig}
+    volumes: [prod-data:/var/lib/rancher/k3s, prod-admin:/admin]
+    configs:
+      - {source: prod-apps, target: /var/lib/rancher/k3s/server/manifests/trial-apps.yaml}
+    depends_on: [hub]
+
+  # The platform administrator: installs cert-manager, the identity provider
+  # and the hub, connects the hub's own cluster, and gives the pipeline its
+  # one permission.
+  install:
+    <<: *tools
+    command: [sh, /trial/install.sh]
+    volumes: [admin:/admin, ci:/ci]
+    configs:
+      - {source: install.sh, target: /trial/install.sh}
+      - {source: connect.sh, target: /trial/connect.sh}
+      - {source: values.yaml, target: /trial/values.yaml}
+      - {source: idp.yaml, target: /trial/idp.yaml}
+    depends_on:
+      hub: {condition: service_healthy}
+
+  # The pipeline: connects the cluster "prod". On the hub it may create
+  # enrollment requests and nothing else. To run it again:
+  #   docker compose -f compose.yaml run --rm --no-deps ci
+  ci:
+    <<: *tools
+    command: [sh, /trial/connect.sh]
+    environment:
+      <<: *tools-env
+      CLUSTER: prod
+      CLUSTER_KUBECONFIG: /prod/prod.kubeconfig
+      CLUSTER_API: https://prod:6443
+      HUB_KUBECONFIG: /ci/hub.kubeconfig
+    volumes: [ci:/ci:ro, prod-admin:/prod:ro]
+    configs:
+      - {source: connect.sh, target: /trial/connect.sh}
+    depends_on:
+      install: {condition: service_completed_successfully}
+      prod: {condition: service_healthy}
+
+volumes:
+  hub-data:
+  prod-data:
+  admin: # the hub cluster's admin kubeconfig: "install" only
+  prod-admin: # the second cluster's: "ci" only
+  ci: # what the administrator gives the pipeline
+
+configs:
+  # ---------------------------------------------------------------- install
+  install.sh:
+    content: |
+      set -eu
+      export KUBECONFIG=/tmp/hub.kubeconfig
+      cp /admin/hub.kubeconfig "$$KUBECONFIG"
+      kubectl config set-cluster default --server=https://hub:6443 >/dev/null
+
+      # A run cut short (a reboot, docker compose stop) leaves its release
+      # locked, and Helm refuses the next one.
+      for release in cert-manager vorpilot; do
+        kubectl -n "$$release" delete secret \
+          -l "owner=helm,name=$$release,status in (pending-install,pending-upgrade)" >/dev/null 2>&1 || true
+      done
+
+      echo "== 1/6 cert-manager"
+      helm upgrade --install cert-manager oci://quay.io/jetstack/charts/cert-manager --version v1.20.1 \
+        --namespace cert-manager --create-namespace --set crds.enabled=true --wait --timeout 15m >/dev/null
+
+      echo "== 2/6 Traefik (k3s installs it)"
+      until kubectl get gatewayclass traefik >/dev/null 2>&1; do sleep 2; done
+      kubectl wait gatewayclass/traefik --for=condition=Accepted --timeout=15m >/dev/null
+
+      echo "== 3/6 Certificate authority, secrets, identity provider"
+      kubectl create namespace vorpilot --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+      kubectl apply -f /trial/idp.yaml >/dev/null
+      kubectl -n cert-manager wait certificate/trial-ca --for=condition=Ready --timeout=5m >/dev/null
+      kubectl -n cert-manager get secret trial-ca -o jsonpath='{.data.tls\.crt}' | base64 -d > /admin/ca.crt
+      if ! kubectl -n vorpilot get secret vorpilot-oidc >/dev/null 2>&1; then
+        kubectl -n vorpilot create secret generic vorpilot-oidc \
+          --from-literal=client-secret=vorpilot-trial-client-secret \
+          --from-literal=cookie-secret="$$(head -c 32 /dev/urandom | base64 | tr '+/' '-_')" >/dev/null
+      fi
+      printf 'apiVersion: v1\nkind: Config\nclusters: []\ncontexts: []\nusers: []\n' | gzip -c > /tmp/kubeconfig.gz
+      kubectl -n vorpilot create secret generic scout-kubeconfig --from-file=kubeconfig.gz=/tmp/kubeconfig.gz \
+        --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+
+      echo "== 4/6 VorPilot Server $$VORPILOT_VERSION"
+      helm upgrade --install vorpilot "$$VORPILOT_CHARTS/vorpilot-server" --version "$$VORPILOT_VERSION" \
+        --namespace vorpilot -f /trial/values.yaml --set-file scout.kubeAccess.caBundle=/admin/ca.crt \
+        --wait --timeout 15m >/dev/null
+
+      echo "== 5/6 What the pipeline gets: the hub's agent addresses and CA, and its own account"
+      kubectl -n vorpilot wait certificate/scout-agent-ca --for=condition=Ready --timeout=5m >/dev/null
+      kubectl -n vorpilot get secret scout-agent-ca -o jsonpath='{.data.tls\.crt}' > /ci/agent-ca.base64
+      until token=$$(kubectl -n ci get secret ci-token -o jsonpath='{.data.token}' | base64 -d) && [ -n "$$token" ]; do sleep 1; done
+      kubectl config view --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > /tmp/hub-ca.crt
+      (
+        export KUBECONFIG=/ci/hub.kubeconfig
+        kubectl config set-cluster hub --server=https://hub:6443 --certificate-authority=/tmp/hub-ca.crt --embed-certs=true
+        kubectl config set-credentials ci --token="$$token"
+        kubectl config set-context hub --cluster=hub --user=ci
+        kubectl config use-context hub
+      ) >/dev/null
+
+      echo "== 6/6 The hub's own cluster"
+      CLUSTER=hub CLUSTER_KUBECONFIG="$$KUBECONFIG" CLUSTER_API=https://hub:6443 HUB_KUBECONFIG="$$KUBECONFIG" \
+        sh /trial/connect.sh
+
+      cat <<EOF
+
+      VorPilot is at https://localhost:${VORPILOT_PORT:-9443} - accept the trial's certificate.
+      Both people have the password "vorpilot".
+
+        1. bob@example.com, the administrator, sees the clusters "hub" and "prod"
+           (prod appears within a minute). In Admins area > Cluster visibility he
+           shows them to the group "developers" and allows it kubectl.
+        2. alice@example.com, a developer (another browser or a private window),
+           now sees both. She can read the applications but no Secret, and
+           delete nothing: try a pod "web" of prod, namespace "shop". Bob can.
+        3. Settings > kubectl access > Download kubeconfig: a file for each,
+           saved as alice.yaml and bob.yaml:
+             kubectl --kubeconfig alice.yaml --context vp-prod -n shop delete pod -l app=web
+
+      If prod does not appear: docker compose -p vorpilot-trial logs ci
+
+      PORT FORWARDING FROM THE UI DOES NOT WORK until your system trusts the
+      trial's certificate authority. Save its certificate with
+        docker cp vorpilot-trial-install-1:/admin/ca.crt vorpilot-trial-ca.crt
+      and mark it trusted: step 12 of the installation guide says how,
+      https://github.com/vortilis/se/blob/main/docs/server.md#12-for-the-users
+      kubectl port-forward, with Bob's file, works without it.
+
+      Remove everything: docker compose -p vorpilot-trial down -v
+      EOF
+
+  # ---------------------------------------------------------------- ci
+  # The two commands of Admins area > Cluster agents > Connect clusters from CI.
+  connect.sh:
+    content: |
+      set -eu
+      # The trial's own step: a run cut short leaves the release locked.
+      kubectl --kubeconfig "$$CLUSTER_KUBECONFIG" --server "$$CLUSTER_API" -n vorp-agent delete secret \
+        -l "owner=helm,name=vorp-agent,status in (pending-install,pending-upgrade)" >/dev/null 2>&1 || true
+
+      TOKEN=$$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+
+      # 1. In the hub: ask it to accept this token.
+      kubectl --kubeconfig "$$HUB_KUBECONFIG" create -f - <<EOF
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        generateName: enroll-
+        namespace: vorp-agent-registry
+        labels:
+          agents.vortilis.com/enrollment-request: "true"
+        annotations:
+          agents.vortilis.com/ttl: 1h
+          agents.vortilis.com/installations: "1"
+      stringData:
+        token: "$$TOKEN"
+      EOF
+
+      # 2. In the cluster: install the agent with the same token. The hub's
+      # admin groups get cluster-admin there, its developers read access.
+      helm upgrade --install vorp-agent "$$VORPILOT_CHARTS/vorpilot-agent" --version "$$VORPILOT_VERSION" \
+        --kubeconfig "$$CLUSTER_KUBECONFIG" --kube-apiserver "$$CLUSTER_API" \
+        --namespace vorp-agent --create-namespace \
+        --set-string gateway.host=agents.vorpilot.test \
+        --set-string gateway.tunnelHost=tunnel.vorpilot.test \
+        --set-string gateway.caBundleBase64="$$(cat /ci/agent-ca.base64)" \
+        --set rbacBootstrap.enabled=true \
+        --set 'rbacBootstrap.impersonatedGroups.adminGroups={platform-admins}' \
+        --set 'rbacBootstrap.impersonatedGroups.viewerGroups={developers}' \
+        --set-literal agent.displayName="$$CLUSTER" \
+        --set-literal enrollment.token="$$TOKEN" \
+        --wait --timeout 15m >/dev/null
+      echo "Cluster $$CLUSTER: the agent is connected"
+
+  # ---------------------------------------------------------------- hub values
+  # The values of the installation guide, for one small node: one replica of
+  # each part and no VerticalPodAutoscalers.
+  values.yaml:
+    content: |
+      namespace: vorpilot
+      gateway:
+        className: traefik
+        hostname: localhost
+        listenerPort: 8443
+        envoyGateway: {enabled: false}
+      clusterIssuerName: trial-ca
+      certificate:
+        dnsNames: [localhost]
+      idp:
+        provider: dex
+        dex:
+          issuerUrl: https://localhost:${VORPILOT_PORT:-9443}/dex
+          loginUrl: https://localhost:${VORPILOT_PORT:-9443}/dex/auth
+          redeemUrl: http://dex.vorpilot.svc.cluster.local:5556/dex/token
+          jwksUrl: http://dex.vorpilot.svc.cluster.local:5556/dex/keys
+          introspectUrl: http://dex.vorpilot.svc.cluster.local:5556/dex/token/introspect
+          clientId: vorpilot
+      oauth2Proxy:
+        replicas: 1
+        existingSecret: vorpilot-oidc
+        config:
+          redirectUrl: https://localhost:${VORPILOT_PORT:-9443}/oauth2/callback
+      vpa: {enabled: false}
+      envoy: {replicas: 1}
+      frontend: {replicas: 1}
+      scout:
+        replicas: 1
+        autoscaling: {mode: none}
+        config:
+          adminGroups: platform-admins
+        kubeAccess: {replicas: 1}
+      agents:
+        enabled: true
+        crd: {create: true}
+        registry: {createNamespace: true}
+        gateway:
+          replicas: 1
+          ingress:
+            enabled: true
+            controlHostname: agents.vorpilot.test
+            tunnelHostname: tunnel.vorpilot.test
+            mode: gateway
+            listenerPort: 8443
+          enrollment:
+            requests:
+              enabled: true
+              subjects:
+              - {kind: ServiceAccount, name: ci, namespace: ci}
+
+  # ---------------------------------------------------------------- clusters
+  hub-cluster:
+    content: |
+      # Traefik as the Gateway API controller of the UI and the agents.
+      apiVersion: helm.cattle.io/v1
+      kind: HelmChartConfig
+      metadata: {name: traefik, namespace: kube-system}
+      spec:
+        valuesContent: |-
+          providers: {kubernetesGateway: {enabled: true}}
+          gateway: {enabled: false}
+          gatewayClass: {enabled: true}
+          # A port forward of vorpf is one long request, and Traefik ends a
+          # request after 60 seconds unless told otherwise.
+          ports: {websecure: {transport: {respondingTimeouts: {readTimeout: 0s}}}}
+      ---
+      # The agents' host names inside the hub's own cluster.
+      apiVersion: v1
+      kind: ConfigMap
+      metadata: {name: coredns-custom, namespace: kube-system}
+      data:
+        trial.override: |
+          rewrite name exact agents.vorpilot.test traefik.kube-system.svc.cluster.local
+          rewrite name exact tunnel.vorpilot.test traefik.kube-system.svc.cluster.local
+      ---
+      # The pipeline's account. It has no permission until the hub's chart
+      # gives it one: to create enrollment requests.
+      apiVersion: v1
+      kind: Namespace
+      metadata: {name: ci}
+      ---
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata: {name: ci, namespace: ci}
+      ---
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: ci-token
+        namespace: ci
+        annotations: {kubernetes.io/service-account.name: ci}
+      type: kubernetes.io/service-account-token
+
+  prod-apps:
+    content: |
+      apiVersion: v1
+      kind: Namespace
+      metadata: {name: shop}
+      ---
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: web, namespace: shop, labels: {app: web}}
+      spec:
+        replicas: 2
+        selector: {matchLabels: {app: web}}
+        template:
+          metadata: {labels: {app: web}}
+          spec:
+            containers:
+            - name: nginx
+              image: nginx:1.29-alpine
+              ports: [{containerPort: 80}]
+      ---
+      apiVersion: v1
+      kind: Service
+      metadata: {name: web, namespace: shop}
+      spec: {selector: {app: web}, ports: [{port: 80}]}
+      ---
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: cache, namespace: shop, labels: {app: cache}}
+      spec:
+        selector: {matchLabels: {app: cache}}
+        template:
+          metadata: {labels: {app: cache}}
+          spec:
+            containers:
+            - name: redis
+              image: redis:8-alpine
+              ports: [{containerPort: 6379}]
+
+  # ---------------------------------------------------------------- sign-in
+  # The trial's certificate authority, and Dex in front of a small directory
+  # with two people, served by the hub's Gateway under /dex. Yours is your
+  # company's identity provider instead.
+  idp.yaml:
+    content: |
+      apiVersion: cert-manager.io/v1
+      kind: ClusterIssuer
+      metadata: {name: trial-selfsigned}
+      spec: {selfSigned: {}}
+      ---
+      apiVersion: cert-manager.io/v1
+      kind: Certificate
+      metadata: {name: trial-ca, namespace: cert-manager}
+      spec:
+        isCA: true
+        commonName: VorPilot trial CA
+        secretName: trial-ca
+        duration: 8760h
+        # People may trust this authority on their computers while the trial's
+        # passwords are public: it cannot imitate any site but localhost.
+        usages: [cert sign, digital signature, server auth]
+        nameConstraints:
+          critical: true
+          permitted: {dnsDomains: [localhost], ipRanges: [127.0.0.0/8]}
+        privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Never}
+        issuerRef: {name: trial-selfsigned, kind: ClusterIssuer}
+      ---
+      apiVersion: cert-manager.io/v1
+      kind: ClusterIssuer
+      metadata: {name: trial-ca}
+      spec: {ca: {secretName: trial-ca}}
+      ---
+      apiVersion: v1
+      kind: ConfigMap
+      metadata: {name: dex, namespace: vorpilot}
+      data:
+        glauth.cfg: |
+          [ldap]
+            enabled = true
+            listen = "127.0.0.1:3893"
+          [ldaps]
+            enabled = false
+          [backend]
+            datastore = "config"
+            baseDN = "dc=example,dc=com"
+          [[groups]]
+            name = "platform-admins"
+            gidnumber = 5001
+          [[groups]]
+            name = "developers"
+            gidnumber = 5002
+          [[groups]]
+            name = "services"
+            gidnumber = 5003
+          # The account Dex looks people up with.
+          [[users]]
+            name = "dex"
+            mail = "dex@example.com"
+            uidnumber = 9999
+            primarygroup = 5003
+            passsha256 = "b54649d897063aecd97285bc002cdc354a5485bc5b72de9398a8beac8da0d3e7"
+              [[users.capabilities]]
+              action = "search"
+              object = "*"
+          [[users]]
+            name = "bob"
+            mail = "bob@example.com"
+            uidnumber = 1001
+            primarygroup = 5001
+            passsha256 = "b54649d897063aecd97285bc002cdc354a5485bc5b72de9398a8beac8da0d3e7"
+          [[users]]
+            name = "alice"
+            mail = "alice@example.com"
+            uidnumber = 1002
+            primarygroup = 5002
+            passsha256 = "b54649d897063aecd97285bc002cdc354a5485bc5b72de9398a8beac8da0d3e7"
+        dex.yaml: |
+          issuer: https://localhost:${VORPILOT_PORT:-9443}/dex
+          storage: {type: memory}
+          web: {http: 0.0.0.0:5556}
+          oauth2: {skipApprovalScreen: true, responseTypes: [code]}
+          expiry: {idTokens: 1h}
+          staticClients:
+            - id: vorpilot
+              name: VorPilot
+              secret: vorpilot-trial-client-secret
+              redirectURIs: ["https://localhost:${VORPILOT_PORT:-9443}/oauth2/callback"]
+          connectors:
+            - type: ldap
+              id: ldap
+              name: Trial directory
+              config:
+                host: 127.0.0.1:3893
+                insecureNoSSL: true
+                bindDN: cn=dex,dc=example,dc=com
+                bindPW: vorpilot
+                usernamePrompt: Email
+                userSearch:
+                  baseDN: dc=example,dc=com
+                  filter: "(objectClass=posixAccount)"
+                  username: mail
+                  idAttr: uidNumber
+                  emailAttr: mail
+                  nameAttr: cn
+                groupSearch:
+                  baseDN: dc=example,dc=com
+                  filter: "(objectClass=posixGroup)"
+                  userMatchers: [{userAttr: DN, groupAttr: uniqueMember}]
+                  nameAttr: cn
+      ---
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: dex, namespace: vorpilot}
+      spec:
+        selector: {matchLabels: {app: dex}}
+        template:
+          metadata:
+            labels: {app: dex}
+            # Dex reads its file once: another port needs another pod.
+            annotations: {trial/port: "${VORPILOT_PORT:-9443}"}
+          spec:
+            containers:
+            - name: glauth
+              image: glauth/glauth:v2.3.2
+              command: [/app/glauth, -c, /etc/dex/glauth.cfg]
+              volumeMounts: [{name: config, mountPath: /etc/dex}]
+            - name: dex
+              image: ghcr.io/dexidp/dex:v2.41.1
+              command: [dex, serve, /etc/dex/dex.yaml]
+              ports: [{containerPort: 5556}]
+              readinessProbe: {httpGet: {path: /dex/healthz, port: 5556}}
+              volumeMounts: [{name: config, mountPath: /etc/dex}]
+            volumes: [{name: config, configMap: {name: dex}}]
+      ---
+      apiVersion: v1
+      kind: Service
+      metadata: {name: dex, namespace: vorpilot}
+      spec: {selector: {app: dex}, ports: [{port: 5556}]}
+      ---
+      apiVersion: gateway.networking.k8s.io/v1
+      kind: HTTPRoute
+      metadata: {name: dex, namespace: vorpilot}
+      spec:
+        parentRefs: [{name: vorp-gateway, sectionName: vorp-https}]
+        hostnames: [localhost]
+        rules:
+        - matches: [{path: {type: PathPrefix, value: /dex}}]
+          backendRefs: [{name: dex, port: 5556}]
